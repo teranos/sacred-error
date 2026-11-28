@@ -6,7 +6,7 @@ package sacred
 // 「[Opus 5.5] A hop never makes a new Error out of one it received: it passes the same」
 // 「[Opus 5.5] Error on and adds one line to its trace, saying only what that hop did.」
 
-// Pass is e as it came, with hop added to its trace. Nothing else of e changes.
+// 「[Opus 5.5] Pass is e as it came, with hop added to its trace. Nothing else of e changes.」
 func Pass(e Error, hop string) Error {
 	trace := make([]string, 0, len(e.Trace)+1)
 	trace = append(trace, e.Trace...)
