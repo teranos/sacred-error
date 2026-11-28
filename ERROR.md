@@ -30,8 +30,13 @@ land in front of the user, contextually, at the point of interaction.
 | Rust | `Origin::new(name, clock).make(What)` | `.receive(asked, answered)` | `e.pass(hop)` |
 | TypeScript | `from(name).make(what)` | `.receive(asked, answered)` | `pass(e, hop)` |
 | Swift | `Origin(name).make(What)` | `.receive(asked, answered)` | `e.pass(hop)` |
+| D | `Origin(name, clock).make(What)` | `.receive(asked, answered)` | `pass(e, hop)` |
 
 「[Fable 5.2] One more thing is added after an Error is made, by the surface that took the click and only where there is none yet: the cursor (`Anchored`, `anchored`).」
+
+"please give sacred-error its D part so Weft can work on owning the changes required to Ground Code and other D software"
+
+「[Fable 5.2] The D half is `d/sacred_error.d`. It builds under `-betterC`, as ground does: it uses no collector and no Phobos, reads and writes the JSON itself, and an Error owns its text until `release`. Its type is `SacredError`, as D's own `Error` is taken. It makes, receives and passes, and carries `code` and `path`; it does not yet write or receive A2UI's or A2A's error.」
 
 「[Fable 5.2] `src/Error.elm` reads an Error's first eight fields and draws it. It does not make, receive or pass.」
 
@@ -122,8 +127,8 @@ land in front of the user, contextually, at the point of interaction.
 
 ## What the axiom requires
 
-1. 「[Fable 5.2] **One type.** `src/lib.rs`, `error.go`, `src/error.ts` and」
-   「[Fable 5.2] `Sources/SacredError` in this repository are the same value, and the tests」
+1. 「[Fable 5.2] **One type.** `src/lib.rs`, `error.go`, `src/error.ts`, `Sources/SacredError`」
+   「[Fable 5.2] and `d/sacred_error.d` in this repository are the same value, and the tests」
    「[Fable 5.2] on each side are what keep them agreeing. An unknown severity fails the」
    「[Fable 5.2] decode rather than defaulting, and so does an absent or empty id, surface」
    「[Fable 5.2] or title.」

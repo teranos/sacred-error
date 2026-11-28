@@ -1,0 +1,15 @@
+{
+    "name": "sacred-error",
+    "description": "One typed failure that crosses every layer: the D half, which builds under -betterC",
+    "license": "MIT",
+    "targetType": "sourceLibrary",
+    "sourcePaths": [
+        "d"
+    ],
+    "importPaths": [
+        "d"
+    ],
+    "excludedSourceFiles": [
+        "d/sacred_error_test.d"
+    ]
+}
