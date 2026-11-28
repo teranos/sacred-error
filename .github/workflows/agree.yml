@@ -1,5 +1,5 @@
-# 「[Opus 5.5] The four halves are one value, and each one's tests pin the contract the」
-# 「[Opus 5.5] others write. A change is correct only when all four still agree, so all four」
+# 「[Opus 5.5] The halves are one value, and each one's tests pin the contract the」
+# 「[Opus 5.5] others write. A change is correct only when they all still agree, so they all」
 # 「[Opus 5.5] run on every push and every pull request.」
 name: agree
 
@@ -22,6 +22,16 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun test
+
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
 
   elm:
     runs-on: ubuntu-latest
