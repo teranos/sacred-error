@@ -10,8 +10,8 @@
         nixpkgs.lib.genAttrs systems (s: fn (import nixpkgs { system = s; }));
     in {
       devShells = eachSystem (pkgs: {
-        # Every half, because a change to one is only correct if the others
-        # still agree with it.
+        # 「[Opus 5.5] Every half, because a change to one is only correct if the others」
+        # 「[Opus 5.5] still agree with it.」
         default = pkgs.mkShell {
           packages = [
             pkgs.go
