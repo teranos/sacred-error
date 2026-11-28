@@ -2,17 +2,17 @@ package sacred
 
 // "but i want sacred-error to be the one"
 
-// A failure is built with a stack where it happens, and each layer wraps it
-// with what it was doing. Those words are the why's cause chain.
+// 「[Opus 5.5] A failure is built with a stack where it happens, and each layer wraps it」
+// 「[Opus 5.5] with what it was doing. Those words are the why's cause chain.」
 
-// cockroachdb/errors does the carrying underneath, so the stack, the details
-// and Sentry's report of them are what they were.
+// 「[Opus 5.5] cockroachdb/errors does the carrying underneath, so the stack, the details」
+// 「[Opus 5.5] and Sentry's report of them are what they were.」
 
 import (
 	crdb "github.com/cockroachdb/errors"
 )
 
-// Building and wrapping. Every one of these keeps the stack of where it ran.
+// 「[Opus 5.5] Building and wrapping. Every one of these keeps the stack of where it ran.」
 var (
 	New       = crdb.New
 	Newf      = crdb.Newf
@@ -21,7 +21,7 @@ var (
 	WithStack = crdb.WithStack
 )
 
-// What travels with a failure beside its message.
+// 「[Opus 5.5] What travels with a failure beside its message.」
 var (
 	WithDetail         = crdb.WithDetail
 	WithHint           = crdb.WithHint
@@ -29,7 +29,7 @@ var (
 	WithSecondaryError = crdb.WithSecondaryError
 )
 
-// Reading a failure back.
+// 「[Opus 5.5] Reading a failure back.」
 var (
 	Is                      = crdb.Is
 	As                      = crdb.As
@@ -39,7 +39,7 @@ var (
 	GetReportableStackTrace = crdb.GetReportableStackTrace
 )
 
-// Sentinels a caller tests for with Is.
+// 「[Opus 5.5] Sentinels a caller tests for with Is.」
 var (
 	ErrNotFound       = New("not found")
 	ErrInvalidRequest = New("invalid request")
@@ -49,8 +49,8 @@ var (
 	errMethodNotAllowed = New("method not allowed")
 )
 
-// IsNotFoundError is Is(err, ErrNotFound), or a message that says not found
-// at its start or its end.
+// 「[Opus 5.5] IsNotFoundError is Is(err, ErrNotFound), or a message that says not found」
+// 「[Opus 5.5] at its start or its end.」
 func IsNotFoundError(err error) bool {
 	if err == nil {
 		return false
@@ -64,7 +64,7 @@ func IsNotFoundError(err error) bool {
 		len(errMsg) > 10 && errMsg[:10] == "not found:")
 }
 
-// NewMethodNotAllowedError names the HTTP method that was refused.
+// 「[Opus 5.5] NewMethodNotAllowedError names the HTTP method that was refused.」
 func NewMethodNotAllowedError(method string) error {
 	return Wrapf(errMethodNotAllowed, "method %s not allowed", method)
 }
