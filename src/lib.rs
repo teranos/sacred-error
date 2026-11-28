@@ -107,7 +107,7 @@ pub struct Error {
 // 「[Opus 5.5] A hop never makes a new Error out of one it received: it passes the same」
 // 「[Opus 5.5] Error on and adds one line to its trace, saying only what that hop did.」
 impl Error {
-    /// The error as it came, with `hop` added to its trace. Nothing else changes.
+    /// 「[Opus 5.5] The error as it came, with `hop` added to its trace. Nothing else changes.」
     pub fn pass(mut self, hop: impl Into<String>) -> Self {
         self.trace.push(hop.into());
         self
