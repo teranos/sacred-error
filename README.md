@@ -3,9 +3,9 @@
 One typed failure, in four languages, with one renderer.
 
 `src/lib.rs` is a Rust crate, `src/error.ts` a TypeScript module,
-`src/Error.elm` an Elm package, `Sources/SacredError` a Swift package, and
-`error.go` a Go package. They are the same value: what serde writes, the
-others read, down to the spelling of a severity. The tests on each
+「[Opus 5.5] `src/Error.elm` an Elm package, `Sources/SacredError` a Swift package, and」
+「[Opus 5.5] `error.go` a Go package. They are the same value: what serde writes, the」
+「[Opus 5.5] others read, down to the spelling of a severity. The tests on each」
 side are the whole of the contract, and an unknown severity fails the decode
 everywhere rather than defaulting to something survivable.
 
@@ -33,7 +33,7 @@ Swift, in `Package.swift` or an XcodeGen `packages:` entry:
 
     .package(url: "https://github.com/teranos/sacred-error", revision: "...")
 
-Go:
+「[Opus 5.5] Go:」
 
     go get github.com/teranos/sacred-error
 
@@ -55,13 +55,13 @@ Not here: the buffer. Each consumer keeps its own, with its own id prefix —
 parameterised at runtime and the clock differs per binary. That leaves each
 consumer's error module at roughly fifty lines over these types.
 
-Also here, for Go: how code holds a failure on its way up, not only what it
-emits at the edge.
+「[Opus 5.5] Also here, for Go: how code holds a failure on its way up, not only what it」
+「[Opus 5.5] emits at the edge.」
 
 "but i want sacred-error to be the one"
 
-`carry.go` builds and wraps over cockroachdb/errors, for stacks, details and
-sentinels. It replaces [`teranos/errors`](https://github.com/teranos/errors).
+「[Opus 5.5] `carry.go` builds and wraps over cockroachdb/errors, for stacks, details and」
+「[Opus 5.5] sentinels. It replaces [`teranos/errors`](https://github.com/teranos/errors).」
 
 ## Building
 
