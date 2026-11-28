@@ -35,7 +35,7 @@ land in front of the user, contextually, at the point of interaction.
 
 「[Fable 5.2] `src/Error.elm` reads an Error's first eight fields and draws it. It does not make, receive or pass.」
 
-## An Error and A2UI's error
+## 「[Fable 5.2] An Error and A2UI's error」
 
 "that A2UI and A2A say real things about the error and it mostly alligns with sacred-error already"
 
