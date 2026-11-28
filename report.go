@@ -1,0 +1,186 @@
+package sacred
+
+// "sacred-error should be the main owner of what we see as an error, the way an end user would experience it."
+// "and what get's sent to sentry or anything else , is the user experience of an error,"
+// "something that makes it easy for us to see and fix, because the experience being bad is immediatly clear and why"
+//
+// 「[Opus 5.5] An error in Sentry is the Error a person was shown, as they saw it: its title,」
+// 「[Opus 5.5] its why, where on the surface, and the trace leading up to it. It is reported」
+// 「[Opus 5.5] here and nowhere else: once by its id, within this binary's own」
+// 「[Opus 5.5] budget for the day. The binary's Sentry client is started here, with the rest」
+// 「[Opus 5.5] of its options as the binary gives them, and an error event that did not come」
+// 「[Opus 5.5] through Shown is not sent. A binary past its budget spends no other's.」
+
+import (
+	"sync"
+	"time"
+
+	"github.com/cockroachdb/errors/report"
+	"github.com/getsentry/sentry-go"
+)
+
+// Reporting is how a binary reports what a person was shown.
+type Reporting struct {
+	// Client is the binary's Sentry options: where to, as what release, and
+	// whatever else it sends. Its BeforeSend is kept, after this package's.
+	Client sentry.ClientOptions
+	// PerDay is how many failures this binary reports in one UTC day.
+	PerDay int
+}
+
+// shownTag marks an event that came through Shown.
+const shownTag = "sacred.shown"
+
+// 「[Opus 5.5] How many ids a day are held to report each once.」
+const idsHeld = 4096
+
+type reporter struct {
+	mu       sync.Mutex
+	now      func() time.Time
+	perDay   int
+	day      string
+	sent     int
+	withheld int
+	ids      map[string]bool
+	send     func(*sentry.Event)
+}
+
+var (
+	reportingMu sync.Mutex
+	current     *reporter
+)
+
+// Report starts the binary's Sentry client. An error event that did not come
+// through Shown is dropped before it leaves; what else the binary sends is as
+// its options say.
+func Report(r Reporting) error {
+	if r.Client.Dsn == "" {
+		return nil
+	}
+	options := r.Client
+	options.BeforeSend = onlyShown(r.Client.BeforeSend)
+	if err := sentry.Init(options); err != nil {
+		return Wrap(err, "sentry did not start")
+	}
+	reportingMu.Lock()
+	defer reportingMu.Unlock()
+	current = newReporter(time.Now, r.PerDay, func(e *sentry.Event) { sentry.CaptureEvent(e) })
+	return nil
+}
+
+// onlyShown lets an error event leave only when Shown made it.
+func onlyShown(next func(*sentry.Event, *sentry.EventHint) *sentry.Event) func(*sentry.Event, *sentry.EventHint) *sentry.Event {
+	return func(event *sentry.Event, hint *sentry.EventHint) *sentry.Event {
+		if event.Tags[shownTag] != "true" {
+			return nil
+		}
+		if next != nil {
+			return next(event, hint)
+		}
+		return event
+	}
+}
+
+func newReporter(now func() time.Time, perDay int, send func(*sentry.Event)) *reporter {
+	return &reporter{now: now, perDay: perDay, ids: map[string]bool{}, send: send}
+}
+
+// Shown reports the Error a person was shown, as they saw it. cause is the
+// failure under it, whose stack says where in the code it came from. Once for
+// its id, and while today's budget holds. It says whether the report left.
+func Shown(seen *Error, cause error) bool {
+	reportingMu.Lock()
+	r := current
+	reportingMu.Unlock()
+	if r == nil || seen == nil {
+		return false
+	}
+	return r.shown(seen, cause)
+}
+
+func (r *reporter) shown(seen *Error, cause error) bool {
+	r.mu.Lock()
+	if day := r.now().UTC().Format(time.DateOnly); day != r.day {
+		r.day, r.sent, r.withheld, r.ids = day, 0, 0, map[string]bool{}
+	}
+	if seen.ID != "" && r.ids[seen.ID] {
+		r.mu.Unlock()
+		return false
+	}
+	if r.sent >= r.perDay {
+		r.withheld++
+		r.mu.Unlock()
+		return false
+	}
+	r.sent++
+	if seen.ID != "" && len(r.ids) < idsHeld {
+		r.ids[seen.ID] = true
+	}
+	r.mu.Unlock()
+
+	if cause == nil {
+		cause = New(seen.Title)
+	}
+	event, extras := report.BuildSentryReport(cause)
+	if event.Extra == nil {
+		event.Extra = map[string]any{}
+	}
+	for k, v := range extras {
+		event.Extra[k] = v
+	}
+	// 「[Opus 5.5] The issue reads as the person saw it: their title is its message.」
+	event.Message = seen.Title
+	event.Level = sentryLevel(seen.Severity)
+	if event.Tags == nil {
+		event.Tags = map[string]string{}
+	}
+	event.Tags["error_id"] = seen.ID
+	event.Tags["surface"] = seen.Context.Surface
+	if seen.Context.Region != "" {
+		event.Tags["region"] = seen.Context.Region
+	}
+	event.Tags[shownTag] = "true"
+	if event.Contexts == nil {
+		event.Contexts = map[string]sentry.Context{}
+	}
+	event.Contexts["shown"] = sentry.Context{
+		"title":   seen.Title,
+		"why":     seen.Why,
+		"trace":   seen.Trace,
+		"surface": seen.Context.Surface,
+		"region":  seen.Context.Region,
+		"at":      seen.At,
+		"source":  seen.Source,
+		"raw":     seen.Raw,
+	}
+	r.send(event)
+	return true
+}
+
+func sentryLevel(s Severity) sentry.Level {
+	switch s {
+	case Info:
+		return sentry.LevelInfo
+	case Warn:
+		return sentry.LevelWarning
+	case Panic:
+		return sentry.LevelFatal
+	}
+	return sentry.LevelError
+}
+
+// Withheld is how many failures today's budget held back.
+func Withheld() int {
+	reportingMu.Lock()
+	r := current
+	reportingMu.Unlock()
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.withheld
+}
+
+// Flush waits up to timeout for what was reported to leave.
+func Flush(timeout time.Duration) bool { return sentry.Flush(timeout) }
