@@ -7,8 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// What the Rust side writes decodes into the same fields, and the value is
-// the error: nothing on the way turned it into a sentence.
+// 「[Opus 5.5] What the Rust side writes decodes into the same fields, and the value is」
+// 「[Opus 5.5] the error: nothing on the way turned it into a sentence.」
 func TestTheShapeCrossesWhole(t *testing.T) {
 	wire := `{"id":"err-ats-duckdb-1","severity":"error","context":{"surface":"ats-duckdb","region":"write"},` +
 		`"title":"failed to write an access token object s3://bucket/x.json","why":"HTTP Error: Bad Request (HTTP code 400)",` +
@@ -25,8 +25,8 @@ func TestTheShapeCrossesWhole(t *testing.T) {
 	assert.Equal(t, "failed to write an access token object s3://bucket/x.json (duckdb said: HTTP Error: Bad Request (HTTP code 400)) via duckdb_tokens_put", err.Error())
 }
 
-// A severity outside the closed set is a contract violation, not Info. The
-// text is kept whole as Unshaped, with why it did not decode.
+// 「[Opus 5.5] A severity outside the closed set is a contract violation, not Info. The」
+// 「[Opus 5.5] text is kept whole as Unshaped, with why it did not decode.」
 func TestAnUnknownSeverityFailsToDecode(t *testing.T) {
 	wire := `{"id":"x","severity":"mild","context":{"surface":"s"},"title":"t","why":"","at":"1"}`
 
@@ -37,7 +37,7 @@ func TestAnUnknownSeverityFailsToDecode(t *testing.T) {
 	assert.Contains(t, unshaped.Decode.Error(), "mild")
 }
 
-// A panic message or a static string is not the shape. It arrives whole.
+// 「[Opus 5.5] A panic message or a static string is not the shape. It arrives whole.」
 func TestTextThatIsNotTheShapeIsKeptWhole(t *testing.T) {
 	err := Decode("panic reached the duckdb_storage_put FFI boundary: index out of range")
 	var unshaped *Unshaped
@@ -45,7 +45,7 @@ func TestTextThatIsNotTheShapeIsKeptWhole(t *testing.T) {
 	assert.Equal(t, "panic reached the duckdb_storage_put FFI boundary: index out of range", err.Error())
 }
 
-// Wrapping for context keeps the value reachable underneath.
+// 「[Opus 5.5] Wrapping for context keeps the value reachable underneath.」
 func TestContextWrapsAndTheValueStays(t *testing.T) {
 	wire := `{"id":"x","severity":"error","context":{"surface":"ats-duckdb","region":"read"},"title":"failed to read the Users under p","why":"","at":"1"}`
 	err := Wrapf(Decode(wire), "failed to resolve the User reached by %q", "google:1")
