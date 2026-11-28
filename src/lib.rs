@@ -371,9 +371,9 @@ impl Error {
     /// 「[Fable 5.2] path. A2UI requires a code, and an Error made without one is not」
     /// 「[Fable 5.2] given one here.」
     ///
-    /// # Errors
+    /// 「[Fable 5.2] # Errors」
     ///
-    /// When the Error has no code.
+    /// 「[Fable 5.2] When the Error has no code.」
     pub fn as_a2ui(&self) -> Result<A2uiError, String> {
         let Some(code) = self.w.code.clone() else {
             return Err(format!(
@@ -697,7 +697,7 @@ mod tests {
         what.code = Some("VALIDATION_FAILED".into());
         what.path = Some("/components/0/text".into());
         let said = HERE.make(what).as_a2ui().unwrap();
-        // The spec's own example, "Standard validation error format".
+        // 「[Fable 5.2] The spec's own example, "Standard validation error format".」
         assert_eq!(
             json!({ "error": said }),
             json!({"error": {"code": "VALIDATION_FAILED", "surfaceId": "user_profile_card", "path": "/components/0/text", "message": "Expected stringOrPath, got integer"}})
@@ -714,7 +714,7 @@ mod tests {
 
     #[test]
     fn an_a2ui_error_is_received() {
-        // The spec's own example, "error (Function Invocation Error)".
+        // 「[Fable 5.2] The spec's own example, "error (Function Invocation Error)".」
         let answered = r#"{"version":"1.0","error":{"code":"INVALID_FUNCTION_CALL","message":"Malformed callRendererFunction payload.","functionCallId":"delete_file_call_9"}}"#;
         let received = HERE.receive_a2ui("the renderer", answered);
         assert_eq!(received.code(), Some("INVALID_FUNCTION_CALL"));
