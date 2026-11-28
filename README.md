@@ -1,6 +1,6 @@
 # sacred-error
 
-「[Fable 5.2] One typed failure, in five languages, with one renderer.」
+「[Fable 5.2] One typed failure, in six languages, with one renderer.」
 
 `src/lib.rs` is a Rust crate, `src/error.ts` a TypeScript module,
 「[Opus 5.5] `src/Error.elm` an Elm package, `Sources/SacredError` a Swift package, and」
@@ -38,6 +38,14 @@ Swift, in `Package.swift` or an XcodeGen `packages:` entry:
     go get github.com/teranos/sacred-error
 
     import errors "github.com/teranos/sacred-error"
+
+「[Fable 5.2] D, in `dub.json`, or by taking `d/sacred_error.d` at a commit. It builds under `-betterC`:」
+
+    "dependencies": {
+        "sacred-error": { "repository": "git+https://github.com/teranos/sacred-error.git", "version": "..." }
+    }
+
+    import sacred_error;
 
 Elm:
 

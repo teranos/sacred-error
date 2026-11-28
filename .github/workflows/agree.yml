@@ -43,6 +43,17 @@ jobs:
       # 「[Opus 5.5] Elm's own package validator, stricter than the compiler.」
       - run: elm make --docs=docs.json
 
+  # 「[Fable 5.2] The D half, built and run under -betterC, as ground builds.」
+  d:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dlang-community/setup-dlang@v2
+        with:
+          compiler: ldc-latest
+      - run: ldc2 -betterC -i -Id -of=sacred_error_test d/sacred_error_test.d
+      - run: ./sacred_error_test
+
   swift:
     runs-on: macos-latest
     steps:
