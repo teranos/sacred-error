@@ -86,7 +86,6 @@ type wire struct {
 // 「[Fable 5.2] What its maker put there, read and never written.」
 func (e Error) ID() string           { return e.w.ID }
 func (e Error) Severity() Severity   { return e.w.Severity }
-func (e Error) Context() Context     { return e.w.Context }
 func (e Error) Title() string        { return e.w.Title }
 func (e Error) Why() string          { return e.w.Why }
 func (e Error) Trace() []string      { return append([]string(nil), e.w.Trace...) }
@@ -98,6 +97,17 @@ func (e Error) Location() string     { return e.w.Location }
 func (e Error) JSStack() string      { return e.w.JSStack }
 func (e Error) RawStderr() string    { return e.w.RawStderr }
 func (e Error) RequiresReload() bool { return e.w.RequiresReload }
+
+// 「[Fable 5.2] Context is where it happened, as a copy: the cursor it points at is not」
+// 「[Fable 5.2] the Error's own, so writing through it changes nothing.」
+func (e Error) Context() Context {
+	c := e.w.Context
+	if c.Anchor != nil {
+		at := *c.Anchor
+		c.Anchor = &at
+	}
+	return c
+}
 
 // 「[Opus 5.5] Error renders the value for a reader. The title is this side's finding;」
 // 「[Opus 5.5] the why is the library's words, kept apart and named.」

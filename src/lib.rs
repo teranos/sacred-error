@@ -151,6 +151,16 @@ impl Error {
         self.w.trace.push(hop.into());
         self
     }
+
+    /// 「[Fable 5.2] The error as it came, placed at the cursor, when it carries no」
+    /// 「[Fable 5.2] cursor yet: what only the surface that took the click knows.」
+    #[must_use]
+    pub fn anchored(mut self, at: Anchor) -> Self {
+        if self.w.context.anchor.is_none() {
+            self.w.context.anchor = Some(at);
+        }
+        self
+    }
 }
 
 /// 「[Fable 5.2] One layer that makes Errors: a binary, a plugin, a peer. It is named」
@@ -459,6 +469,21 @@ mod tests {
         want["trace"] = json!(["q carried it to kapteyn"]);
         let passed = received.pass("q carried it to kapteyn");
         assert_eq!(serde_json::to_value(&passed).unwrap(), want);
+    }
+
+    #[test]
+    fn the_cursor_is_added_where_there_was_none_and_never_moved() {
+        let placed = HERE
+            .make(What::new(
+                Severity::Error,
+                "painter",
+                "the partition was not written",
+                "",
+            ))
+            .anchored(Anchor { x: 40.0, y: 60.0 });
+        assert_eq!(placed.context().anchor, Some(Anchor { x: 40.0, y: 60.0 }));
+        let again = placed.anchored(Anchor { x: 1.0, y: 1.0 });
+        assert_eq!(again.context().anchor, Some(Anchor { x: 40.0, y: 60.0 }));
     }
 
     #[test]

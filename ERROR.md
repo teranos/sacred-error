@@ -31,6 +31,8 @@ land in front of the user, contextually, at the point of interaction.
 | TypeScript | `from(name).make(what)` | `.receive(asked, answered)` | `pass(e, hop)` |
 | Swift | `Origin(name).make(What)` | `.receive(asked, answered)` | `e.pass(hop)` |
 
+「[Fable 5.2] One more thing is added after an Error is made, by the surface that took the click and only where there is none yet: the cursor (`Anchored`, `anchored`).」
+
 「[Fable 5.2] `src/Error.elm` reads an Error's first eight fields and draws it. It does not make, receive or pass.」
 
 ## What the axiom forbids

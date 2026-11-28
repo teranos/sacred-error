@@ -13,3 +13,12 @@ func Pass(e Error, hop string) Error {
 	e.w.Trace = append(trace, hop)
 	return e
 }
+
+// 「[Fable 5.2] Anchored is e as it came, placed at the cursor, when it carries no cursor」
+// 「[Fable 5.2] yet: what only the surface that took the click knows.」
+func Anchored(e Error, at Anchor) Error {
+	if e.w.Context.Anchor == nil {
+		e.w.Context.Anchor = &at
+	}
+	return e
+}
