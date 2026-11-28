@@ -179,36 +179,122 @@ func (e Error) MarshalJSON() ([]byte, error) {
 
 // 「[Fable 5.2] UnmarshalJSON reads the shape and refuses what is not it: every half」
 // 「[Fable 5.2] requires the same fields, so what is an Error here is one everywhere.」
+// 「[Fable 5.2] Each member is read by its exact name. Go's own struct decoding matches」
+// 「[Fable 5.2] names whatever their case, so a member named Title would have been read」
+// 「[Fable 5.2] as the title here and by no other half.」
 func (e *Error) UnmarshalJSON(b []byte) error {
 	var present map[string]json.RawMessage
 	if err := json.Unmarshal(b, &present); err != nil {
 		return Wrap(err, "not a JSON object")
+	}
+	if present == nil {
+		return New("not a JSON object")
 	}
 	for _, field := range []string{"id", "severity", "context", "title", "why", "at"} {
 		if _, there := present[field]; !there {
 			return Newf("%s is missing", field)
 		}
 	}
-	// 「[Fable 5.2] A null is not a string: the halves agree on what is the shape.」
-	for _, field := range []string{"id", "title", "why", "at"} {
-		if said := present[field]; len(said) == 0 || said[0] != '"' {
-			return Newf("%s is not a string", field)
-		}
-	}
-	// 「[Fable 5.2] Go's decoder takes a member that is there twice and merges the two. A」
-	// 「[Fable 5.2] context with a surface, then a context with a region, would be read as」
-	// 「[Fable 5.2] one context nobody wrote.」
+	// 「[Fable 5.2] Go's decoder keeps the last of a member that is there twice, and a」
+	// 「[Fable 5.2] reader that took it would say what one of the two did not.」
 	if twice := repeated(b); twice != "" {
 		return Newf("%s is there twice", twice)
 	}
+
 	var w wire
-	if err := json.Unmarshal(b, &w); err != nil {
+	for _, required := range []struct {
+		name string
+		into *string
+	}{{"id", &w.ID}, {"title", &w.Title}, {"why", &w.Why}, {"at", &w.At}} {
+		// 「[Fable 5.2] A null is not a string: the halves agree on what is the shape.」
+		if said := present[required.name]; len(said) == 0 || said[0] != '"' {
+			return Newf("%s is not a string", required.name)
+		}
+		if err := json.Unmarshal(present[required.name], required.into); err != nil {
+			return Wrapf(err, "%s is not a string", required.name)
+		}
+	}
+	if err := json.Unmarshal(present["severity"], &w.Severity); err != nil {
 		return err
 	}
+	for _, optional := range []struct {
+		name string
+		into *string
+	}{{"raw", &w.Raw}, {"source", &w.Source}, {"ffi_call", &w.FFICall}, {"location", &w.Location}, {"js_stack", &w.JSStack}, {"raw_stderr", &w.RawStderr}} {
+		if err := unmarshalIfThere(present, optional.name, optional.into); err != nil {
+			return err
+		}
+	}
+	if err := unmarshalIfThere(present, "path", &w.Path); err != nil {
+		return err
+	}
+	if err := unmarshalIfThere(present, "trace", &w.Trace); err != nil {
+		return err
+	}
+	if err := unmarshalIfThere(present, "requires_reload", &w.RequiresReload); err != nil {
+		return err
+	}
+
+	var context map[string]json.RawMessage
+	if err := json.Unmarshal(present["context"], &context); err != nil || context == nil {
+		return New("context is not where it happened")
+	}
+	if said := context["surface"]; len(said) == 0 || said[0] != '"' {
+		return New("context.surface is not a string")
+	}
+	if err := json.Unmarshal(context["surface"], &w.Context.Surface); err != nil {
+		return Wrap(err, "context.surface is not a string")
+	}
+	if err := unmarshalIfThere(context, "region", &w.Context.Region); err != nil {
+		return err
+	}
+	if said, there := context["anchor"]; there && string(said) != "null" {
+		var anchor map[string]json.RawMessage
+		if err := json.Unmarshal(said, &anchor); err != nil || anchor == nil {
+			return New("anchor needs numeric x and y")
+		}
+		var at Anchor
+		for axis, into := range map[string]*float64{"x": &at.X, "y": &at.Y} {
+			number, there := anchor[axis]
+			if !there || string(number) == "null" || json.Unmarshal(number, into) != nil {
+				return New("anchor needs numeric x and y")
+			}
+		}
+		w.Context.Anchor = &at
+	}
+
+	if said, there := present["code"]; there && string(said) != "null" {
+		var code map[string]json.RawMessage
+		if err := json.Unmarshal(said, &code); err != nil || code == nil {
+			return New("code is not a domain and a reason")
+		}
+		var read Code
+		if err := unmarshalIfThere(code, "domain", &read.Domain); err != nil {
+			return err
+		}
+		if err := unmarshalIfThere(code, "reason", &read.Reason); err != nil {
+			return err
+		}
+		w.Code = &read
+	}
+
 	if why := w.unmade(); why != "" {
 		return New(why)
 	}
 	e.w = w
+	return nil
+}
+
+// 「[Fable 5.2] unmarshalIfThere reads the member of exactly this name, when it is there」
+// 「[Fable 5.2] and not null.」
+func unmarshalIfThere(from map[string]json.RawMessage, name string, into any) error {
+	said, there := from[name]
+	if !there || string(said) == "null" {
+		return nil
+	}
+	if err := json.Unmarshal(said, into); err != nil {
+		return Wrapf(err, "%s is not what it should be", name)
+	}
 	return nil
 }
 
@@ -231,77 +317,85 @@ func (w wire) unmade() string {
 	return ""
 }
 
-// 「[Fable 5.2] known is the members this package reads, by the object they are in.」
-var known = map[string][]string{
-	"":               {"id", "severity", "context", "title", "why", "code", "path", "trace", "raw", "at", "source", "ffi_call", "location", "js_stack", "raw_stderr", "requires_reload"},
-	"context":        {"surface", "region", "anchor"},
-	"context.anchor": {"x", "y"},
-	"code":           {"domain", "reason"},
-}
+// 「[Fable 5.2] read is the members this package reads of each object it reads, and」
+// 「[Fable 5.2] inside is which of those members is itself an object it reads.」
+var (
+	read = map[string][]string{
+		"":        {"id", "severity", "context", "title", "why", "code", "path", "trace", "raw", "at", "source", "ffi_call", "location", "js_stack", "raw_stderr", "requires_reload"},
+		"context": {"surface", "region", "anchor"},
+		"anchor":  {"x", "y"},
+		"code":    {"domain", "reason"},
+	}
+	inside = map[string]map[string]string{
+		"":        {"context": "context", "code": "code"},
+		"context": {"anchor": "anchor"},
+	}
+)
 
 // 「[Fable 5.2] repeated is the first member this package reads that is in its object」
 // 「[Fable 5.2] twice, or empty. A member it does not read may repeat: it is not read.」
 func repeated(b []byte) string {
-	type object struct {
-		path string
-		seen map[string]bool
-		key  string
-		list bool
+	type frame struct {
+		object  string // which object of read this is, or "?" for one this package does not read
+		list    bool
+		wantKey bool
+		key     string
+		seen    map[string]bool
 	}
-	var open []*object
+	var open []*frame
 	dec := json.NewDecoder(bytes.NewReader(b))
+	// 「[Fable 5.2] Numbers are kept as written: one too large for a float does not end the scan.」
+	dec.UseNumber()
 	for {
 		token, err := dec.Token()
 		if err != nil {
 			return ""
 		}
-		var in *object
+		var in *frame
 		if len(open) > 0 {
 			in = open[len(open)-1]
 		}
-		switch t := token.(type) {
-		case json.Delim:
-			switch t {
-			case '{', '[':
-				path := "?"
-				switch {
-				case in == nil:
-					path = ""
-				case !in.list && in.path != "?" && in.key != "":
-					path = strings.TrimPrefix(in.path+"."+in.key, ".")
-				}
-				if _, read := known[path]; !read || t == '[' {
-					path = "?"
-				}
-				if in != nil {
-					in.key = ""
-				}
-				open = append(open, &object{path: path, seen: map[string]bool{}, list: t == '['})
-			default:
-				open = open[:len(open)-1]
-			}
-		case string:
-			if in == nil || in.list {
-				continue
-			}
-			if in.key != "" {
-				in.key = ""
-				continue
-			}
-			in.key = t
-			for _, member := range known[in.path] {
-				if member != t || in.path == "?" {
+		opens, closes := false, false
+		if delim, isDelim := token.(json.Delim); isDelim {
+			opens = delim == '{' || delim == '['
+			closes = !opens
+		}
+		if closes {
+			open = open[:len(open)-1]
+			continue
+		}
+		// 「[Fable 5.2] In an object, a string where a name is due is the name; anything else is its value.」
+		if in != nil && !in.list && in.wantKey {
+			name, _ := token.(string)
+			in.key, in.wantKey = name, false
+			for _, member := range read[in.object] {
+				if member != name {
 					continue
 				}
-				if in.seen[t] {
-					return strings.TrimPrefix(in.path+"."+t, ".")
+				if in.seen[name] {
+					if in.object == "" {
+						return name
+					}
+					return in.object + "." + name
 				}
-				in.seen[t] = true
+				in.seen[name] = true
 			}
-		default:
-			if in != nil && !in.list {
-				in.key = ""
+			continue
+		}
+		if opens {
+			object := "?"
+			switch {
+			case in == nil:
+				object = ""
+			case !in.list && token.(json.Delim) == '{':
+				if child, reads := inside[in.object][in.key]; reads {
+					object = child
+				}
 			}
+			open = append(open, &frame{object: object, list: token.(json.Delim) == '[', wantKey: token.(json.Delim) == '{', seen: map[string]bool{}})
+		}
+		if in != nil && !in.list {
+			in.wantKey = true
 		}
 	}
 }

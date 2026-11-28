@@ -188,3 +188,52 @@ func TestAMemberThatIsThereTwiceIsNotTheShape(t *testing.T) {
 		})
 	}
 }
+
+// 「[Fable 5.2] What the review of this change found in the scan for a repeat.」
+func TestTheScanForARepeatIsNotLedAstray(t *testing.T) {
+	for name, answered := range map[string]string{
+		"after a number too large for a float": `{"id":"x","severity":"warn","extra":1e1000,"context":{"surface":"s"},"context":{"region":"r"},"title":"t","why":"","at":"1"}`,
+		"after an empty name":                  `{"id":"x","severity":"warn","context":{"surface":"s"},"why":"","at":"1","":"padding","title":"a","title":"b"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			received := here.Receive("peer", answered)
+			assert.Equal(t, "peer did not answer with an Error", received.Title())
+			assert.Contains(t, received.Why(), "is there twice")
+		})
+	}
+	for name, answered := range map[string]string{
+		"a member named like a path":                `{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1","context.anchor":{"x":1,"x":2}}`,
+		"an empty name, then a value like a member": `{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1","":"id"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			received := here.Receive("peer", answered)
+			assert.Equal(t, "x", received.ID(), received.Why())
+		})
+	}
+}
+
+// "make it so the system cannot lie"
+// 「[Fable 5.2] A member is read by its exact name. One that differs in case is a member」
+// 「[Fable 5.2] this package does not read, here as in every half.」
+func TestAMemberIsReadByItsExactName(t *testing.T) {
+	answered := `{"id":"x","severity":"warn","context":{"surface":"s","Surface":"z","Region":"r"},"Context":{"region":"elsewhere"},"title":"t","Title":"another","why":"","Why":"another","at":"1","Code":{"domain":"d","reason":"r"},"Trace":["a"]}`
+	received := here.Receive("peer", answered)
+	assert.Equal(t, "x", received.ID(), received.Why())
+	assert.Equal(t, "t", received.Title())
+	assert.Empty(t, received.Why())
+	assert.Equal(t, Context{Surface: "s"}, received.Context())
+	assert.Empty(t, received.Trace())
+	_, coded := received.Code()
+	assert.False(t, coded)
+
+	for name, answered := range map[string]string{
+		"only ID":      `{"ID":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1"}`,
+		"only Surface": `{"id":"x","severity":"warn","context":{"Surface":"s"},"title":"t","why":"","at":"1"}`,
+		"a null":       `null`,
+		"a list":       `[]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, "peer did not answer with an Error", here.Receive("peer", answered).Title())
+		})
+	}
+}
