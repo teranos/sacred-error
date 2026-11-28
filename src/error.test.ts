@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { decode, key, NotAnError } from "./error"
+import { decode, key, NotAnError, pass } from "./error"
 
 /* The same JSON `lib.rs`'s round-trip test asserts against, byte for byte.
    If Rust changes what it writes, this is what fails. */
@@ -73,4 +73,12 @@ describe("what it refuses", () => {
   test("null is not an error", () => {
     expect(() => decode(null)).toThrow(NotAnError)
   })
+})
+
+// "each step in the thread should only say their thing, nothing more"
+test("a hop adds only its own line", () => {
+  const received = decode({ id: "err-1", severity: "warn", context: { surface: "reach" }, title: "the line was refused", why: "it is ROOT's", trace: ["kapteyn refused it"], at: "2026-11-28T12:00:00Z" })
+  const passed = pass(received, "q carried it to kapteyn")
+  expect(passed).toEqual({ ...received, trace: ["kapteyn refused it", "q carried it to kapteyn"] })
+  expect(received.trace).toEqual(["kapteyn refused it"])
 })

@@ -103,6 +103,17 @@ pub struct Error {
     pub requires_reload: bool,
 }
 
+// "each step in the thread should only say their thing, nothing more"
+// 「[Opus 5.5] A hop never makes a new Error out of one it received: it passes the same」
+// 「[Opus 5.5] Error on and adds one line to its trace, saying only what that hop did.」
+impl Error {
+    /// The error as it came, with `hop` added to its trace. Nothing else changes.
+    pub fn pass(mut self, hop: impl Into<String>) -> Self {
+        self.trace.push(hop.into());
+        self
+    }
+}
+
 /// Severity vocabulary. Matches `Error.elm`'s `Severity` decoder
 /// which is case-insensitive but only accepts these four labels —
 /// unknown severities FAIL decode on the Elm side (axiom enforcement,
@@ -276,6 +287,31 @@ mod tests {
         assert!(!json.contains("\"js_stack\""), "js_stack omitted: {json}");
         assert!(!json.contains("\"raw_stderr\""), "raw_stderr omitted: {json}");
         assert!(!json.contains("\"requires_reload\""), "requires_reload omitted when false: {json}");
+    }
+
+    // "each step in the thread should only say their thing, nothing more"
+    #[test]
+    fn a_hop_adds_only_its_own_line() {
+        let received = Error {
+            id: "err-1".into(),
+            severity: Severity::Warn,
+            context: Context { surface: "reach".into(), region: None, anchor: None },
+            title: "the line was refused".into(),
+            why: "it is ROOT's".into(),
+            trace: vec!["kapteyn refused it".into()],
+            raw: None,
+            at: "2026-11-28T12:00:00Z".into(),
+            source: None,
+            ffi_call: None,
+            location: None,
+            js_stack: None,
+            raw_stderr: None,
+            requires_reload: false,
+        };
+        let mut want = serde_json::to_value(&received).unwrap();
+        want["trace"] = serde_json::json!(["kapteyn refused it", "q carried it to kapteyn"]);
+        let passed = received.pass("q carried it to kapteyn");
+        assert_eq!(serde_json::to_value(&passed).unwrap(), want);
     }
 
     #[test]
