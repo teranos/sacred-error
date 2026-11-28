@@ -40,7 +40,7 @@ land in front of the user, contextually, at the point of interaction.
 
 「[Fable 5.2] `src/Error.elm` reads an Error's first eight fields and draws it. It does not make, receive or pass.」
 
-## An Error and A2UI's error
+## 「[Fable 5.2] An Error and A2UI's error」
 
 "that A2UI and A2A say real things about the error and it mostly alligns with sacred-error already"
 
@@ -73,7 +73,7 @@ land in front of the user, contextually, at the point of interaction.
 
 「[Fable 5.2] Where the two differ: A2UI leaves showing a failure to the user as "the adapter's choice" ([Failure Propagation & Recovery Rules](https://a2ui.org/specification/v1.0-a2ui/#3-failure-propagation--recovery-rules)). Here it is not a choice.」
 
-## An Error and A2A's error
+## 「[Fable 5.2] An Error and A2A's error」
 
 "that A2UI and A2A say real things about the error and it mostly alligns with sacred-error already"
 
@@ -102,7 +102,7 @@ land in front of the user, contextually, at the point of interaction.
 
 「[Fable 5.2] Where the two differ: A2A's SDK names an error it does not recognise `INTERNAL_ERROR`. Here nothing unknown is given a name it did not have.」
 
-## What a code is
+## 「[Fable 5.2] What a code is」
 
 "Stringly-typed envelopes. A failure crossing a layer boundary must be the `Error` type, not a free-form string."
 
