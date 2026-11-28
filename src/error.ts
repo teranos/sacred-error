@@ -119,3 +119,11 @@ export function decode(payload: unknown): SacredError {
 export function key(error: SacredError): string {
   return error.id
 }
+
+// "each step in the thread should only say their thing, nothing more"
+// 「[Opus 5.5] A hop never makes a new Error out of one it received: it passes the same」
+// 「[Opus 5.5] Error on and adds one line to its trace, saying only what that hop did.」
+/** The error as it came, with `hop` added to its trace. Nothing else of it changes. */
+export function pass(error: SacredError, hop: string): SacredError {
+  return { ...error, trace: [...(error.trace ?? []), hop] }
+}
