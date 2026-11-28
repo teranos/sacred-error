@@ -237,6 +237,8 @@ impl Origin {
     /// 「[Fable 5.2] the Error says so at panic severity with what was given in its raw.」
     #[track_caller]
     pub fn make(&self, what: What) -> Error {
+        // 「[Fable 5.2] Read here, not in a closure: a closure is not the caller.」
+        let caller = std::panic::Location::caller().to_string();
         let at = (self.clock)();
         let n = self.made.fetch_add(1, Ordering::Relaxed) + 1;
         let given = format!("{what:?}");
@@ -255,10 +257,7 @@ impl Origin {
             at,
             source: Some(self.name.to_string()),
             ffi_call: what.ffi_call,
-            location: Some(
-                what.location
-                    .unwrap_or_else(|| std::panic::Location::caller().to_string()),
-            ),
+            location: Some(what.location.unwrap_or(caller)),
             js_stack: what.js_stack,
             raw_stderr: what.raw_stderr,
             requires_reload: what.requires_reload,
@@ -280,6 +279,25 @@ impl Origin {
     /// 「[Fable 5.2] an Error is this layer's own finding: it says that `asked` did not」
     /// 「[Fable 5.2] answer with one and why not, and keeps the answer whole as its raw.」
     /// 「[Fable 5.2] It never makes the other layer's Error for it.」
+    /// 「[Fable 5.2] The same, for an answer as it came off the wire. Bytes that are」
+    /// 「[Fable 5.2] not UTF-8 are kept as base64 after [`NOT_TEXT`], every one of them.」
+    #[track_caller]
+    pub fn receive_bytes(&self, asked: &str, answered: &[u8]) -> Error {
+        match std::str::from_utf8(answered) {
+            Ok(text) => self.receive(asked, text),
+            Err(not_text) => {
+                let mut what = What::new(
+                    Severity::Error,
+                    asked,
+                    format!("{asked} did not answer with an Error"),
+                    not_text.to_string(),
+                );
+                what.raw = Some(format!("{NOT_TEXT}{}", base64(answered)));
+                self.make(what)
+            }
+        }
+    }
+
     #[track_caller]
     pub fn receive(&self, asked: &str, answered: &str) -> Error {
         match serde_json::from_str::<Error>(answered) {
@@ -296,6 +314,25 @@ impl Origin {
             }
         }
     }
+}
+
+/// 「[Fable 5.2] Marks a raw that was not UTF-8.」
+pub const NOT_TEXT: &str = "not UTF-8, as base64: ";
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(chunk.get(1).copied().unwrap_or(0)) << 8)
+            | u32::from(chunk.get(2).copied().unwrap_or(0));
+        let sextet = |shift: u32| char::from(ALPHABET[((n >> shift) & 63) as usize]);
+        out.push(sextet(18));
+        out.push(sextet(12));
+        out.push(if chunk.len() > 1 { sextet(6) } else { '=' });
+        out.push(if chunk.len() > 2 { sextet(0) } else { '=' });
+    }
+    out
 }
 
 /// 「[Fable 5.2] Severity vocabulary, a closed set of four. An unknown label FAILS」
@@ -426,6 +463,7 @@ mod tests {
 
     #[test]
     fn what_is_made_says_who_and_where() {
+        let made_at = line!() + 1;
         let first = HERE.make(What::new(
             Severity::Warn,
             "collected",
@@ -441,7 +479,12 @@ mod tests {
         assert_eq!(first.source(), Some("here"));
         assert_ne!(first.id(), second.id());
         assert_eq!(first.at(), "", "a time was invented");
-        assert!(first.location().unwrap().contains("lib.rs"));
+        let said = first.location().unwrap();
+        assert!(
+            said.starts_with(&format!("{}:{made_at}:", file!())),
+            "it says it was made at {said}, and it was made at {}:{made_at}",
+            file!()
+        );
         assert!(first.trace().is_empty());
     }
 
@@ -484,6 +527,14 @@ mod tests {
         assert_eq!(placed.context().anchor, Some(Anchor { x: 40.0, y: 60.0 }));
         let again = placed.anchored(Anchor { x: 1.0, y: 1.0 });
         assert_eq!(again.context().anchor, Some(Anchor { x: 40.0, y: 60.0 }));
+    }
+
+    #[test]
+    fn an_answer_that_is_not_text_is_kept_whole() {
+        let received = HERE.receive_bytes("peer", &[0xff, 0xfe, b'x']);
+        assert_eq!(received.title(), "peer did not answer with an Error");
+        assert_eq!(received.raw(), Some("not UTF-8, as base64: //54"));
+        assert_eq!(HERE.receive_bytes("peer", b"plain").raw(), Some("plain"));
     }
 
     #[test]

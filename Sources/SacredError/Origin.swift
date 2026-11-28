@@ -85,8 +85,11 @@ public final class Origin: @unchecked Sendable {
                 What(
                     severity: .error, context: Context(surface: asked),
                     title: "\(asked) did not answer with an Error", why: String(describing: error),
-                    raw: String(decoding: answered, as: UTF8.self)),
+                    raw: String(data: answered, encoding: .utf8) ?? notText + answered.base64EncodedString()),
                 file: file, line: line)
         }
     }
 }
+
+/// 「[Fable 5.2] Marks a raw that was not UTF-8: its bytes follow as base64, every one.」
+public let notText = "not UTF-8, as base64: "

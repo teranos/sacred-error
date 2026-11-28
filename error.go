@@ -157,6 +157,12 @@ func (e *Error) UnmarshalJSON(b []byte) error {
 			return Newf("%s is missing", field)
 		}
 	}
+	// 「[Fable 5.2] A null is not a string: the halves agree on what is the shape.」
+	for _, field := range []string{"id", "title", "why", "at"} {
+		if said := present[field]; len(said) == 0 || said[0] != '"' {
+			return Newf("%s is not a string", field)
+		}
+	}
 	var w wire
 	if err := json.Unmarshal(b, &w); err != nil {
 		return err

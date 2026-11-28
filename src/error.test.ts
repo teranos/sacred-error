@@ -148,3 +148,33 @@ test("the cursor is added where there was none, and never moved", () => {
   expect(placed.context.anchor).toEqual({ x: 40, y: 60 })
   expect(anchored(placed, { x: 1, y: 1 }).context.anchor).toEqual({ x: 40, y: 60 })
 })
+
+// "make it so the system cannot lie"
+describe("nothing outside changes an Error after it is made", () => {
+  test("the array it was decoded from", () => {
+    const trace = ["kapteyn refused it"]
+    const e = decode({ ...fromRust, trace })
+    trace.push("added afterwards")
+    expect(e.trace).toEqual(["kapteyn refused it"])
+  })
+
+  test("the array it was written out as", () => {
+    const e = decode(fromRust)
+    e.toJSON().trace?.push("added afterwards")
+    expect(e.trace).toEqual(["build_preset_decks"])
+  })
+
+  test("the cursor its maker still holds", () => {
+    const anchor = { x: 40, y: 60 }
+    const e = here.make({ severity: "error", context: { surface: "painter", anchor }, title: "the partition was not written", why: "" })
+    anchor.x = 999
+    expect(e.context.anchor).toEqual({ x: 40, y: 60 })
+  })
+})
+
+test("an answer JSON cannot write is still received, as this layer's finding", () => {
+  const cycle: Record<string, unknown> = {}
+  cycle.self = cycle
+  expect(here.receive("mycelia", cycle).title).toBe("mycelia did not answer with an Error")
+  expect(here.receive("mycelia", { n: 1n }).title).toBe("mycelia did not answer with an Error")
+})

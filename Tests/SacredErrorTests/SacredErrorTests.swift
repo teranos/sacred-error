@@ -110,6 +110,11 @@ final class WhatALayerDoesWithAnError: XCTestCase {
         }
     }
 
+    func testAnAnswerThatIsNotTextIsKeptWhole() {
+        let received = here.receive("peer", Data([0xff, 0xfe, 0x78]))
+        XCTAssertEqual(received.raw, "not UTF-8, as base64: //54")
+    }
+
     func testWhatIsMadeSaysWhoWhenAndWhere() {
         let what = What(severity: .warn, context: Context(surface: "island"), title: "the press was not sent", why: "the node did not answer")
         let first = here.make(what)

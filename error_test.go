@@ -1,7 +1,9 @@
 package sacred
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -91,4 +93,36 @@ func TestContextWrapsAndTheValueStays(t *testing.T) {
 	assert.Equal(t, "read", shaped.Context().Region)
 	assert.Contains(t, err.Error(), "google:1")
 	assert.Contains(t, err.Error(), "failed to read the Users under p")
+}
+
+// 「[Fable 5.2] A null where a string belongs is not the shape, here as in every half.」
+func TestANullIsNotAString(t *testing.T) {
+	for _, field := range []string{"id", "title", "why", "at"} {
+		wire := map[string]any{"id": "x", "severity": "warn", "context": map[string]any{"surface": "s"}, "title": "t", "why": "w", "at": "1"}
+		wire[field] = nil
+		answered, err := json.Marshal(wire)
+		require.NoError(t, err)
+		assert.Equal(t, "peer did not answer with an Error", here.Receive("peer", string(answered)).Title(), "%s was null and it was taken as an Error", field)
+	}
+}
+
+// 「[Fable 5.2] What the maker still holds is not the Error's.」
+func TestTheMakersCursorIsNotTheErrors(t *testing.T) {
+	at := &Anchor{X: 40, Y: 60}
+	made := here.Make(What{Severity: Err, Context: Context{Surface: "painter", Anchor: at}, Title: "the partition was not written"})
+	at.X = 999
+	assert.Equal(t, &Anchor{X: 40, Y: 60}, made.Context().Anchor)
+}
+
+// 「[Fable 5.2] An answer that is not text is kept, every byte.」
+func TestAnAnswerThatIsNotTextIsKeptWhole(t *testing.T) {
+	answered := string([]byte{0xff, 0xfe, 'x'})
+	received := here.Receive("peer", answered)
+	crossed, err := json.Marshal(received)
+	require.NoError(t, err)
+	var again Error
+	require.NoError(t, json.Unmarshal(crossed, &again))
+	kept, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(again.Raw(), NotText))
+	require.NoError(t, err)
+	assert.Equal(t, answered, string(kept))
 }

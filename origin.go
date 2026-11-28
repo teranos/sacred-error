@@ -11,11 +11,13 @@ package sacred
 // 「[Fable 5.2] time, who made it and from which line of code are filled in here.」
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"runtime"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // 「[Fable 5.2] Origin is one layer that makes Errors: a binary, a plugin, a peer. It is」
@@ -63,6 +65,11 @@ func (o *Origin) make(what What, location string) Error {
 	if what.Location != "" {
 		location = what.Location
 	}
+	// 「[Fable 5.2] The cursor is copied in: what the caller still holds is not the Error's.」
+	if what.Context.Anchor != nil {
+		at := *what.Context.Anchor
+		what.Context.Anchor = &at
+	}
 	w := wire{
 		ID:             fmt.Sprintf("%s-%d-%d", o.name, at.UnixMilli(), o.made.Add(1)),
 		Severity:       what.Severity,
@@ -106,7 +113,7 @@ func (o *Origin) Receive(asked, answered string) Error {
 		Context:  Context{Surface: asked},
 		Title:    asked + " did not answer with an Error",
 		Why:      err.Error(),
-		Raw:      answered,
+		Raw:      whole(answered),
 	}, callerOf(2))
 }
 
@@ -121,4 +128,15 @@ func callerOf(skip int) string {
 		return ""
 	}
 	return fmt.Sprintf("%s:%d", fn.Name(), line)
+}
+
+// 「[Fable 5.2] NotText marks a raw that was not UTF-8: JSON would repair its bytes, so」
+// 「[Fable 5.2] they are kept as base64 after this mark, every one of them.」
+const NotText = "not UTF-8, as base64: "
+
+func whole(answered string) string {
+	if utf8.ValidString(answered) {
+		return answered
+	}
+	return NotText + base64.StdEncoding.EncodeToString([]byte(answered))
 }

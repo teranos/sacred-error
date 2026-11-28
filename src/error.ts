@@ -79,7 +79,7 @@ export class SacredError {
     for (const [field, value] of Object.entries(this.#w)) {
       if (value === undefined || value === false) continue
       if (Array.isArray(value) && value.length === 0) continue
-      out[field] = field === "context" ? withoutAbsent(this.context) : value
+      out[field] = field === "context" ? withoutAbsent(this.context) : Array.isArray(value) ? [...value] : value
     }
     return out as Wire
   }
@@ -164,7 +164,7 @@ export function decode(payload: unknown): SacredError {
     },
     title: said(raw, "title"),
     why: str(raw, "why"),
-    trace: trace as string[] | undefined,
+    trace: trace === undefined ? undefined : [...(trace as string[])],
     raw: optionalStr(raw, "raw"),
     at: str(raw, "at"),
     source: optionalStr(raw, "source"),
@@ -222,7 +222,7 @@ export function from(name: string): Origin {
     const w: Wire = {
       id: `${name}-${now.getTime()}-${made}`,
       severity: what.severity,
-      context: { ...what.context },
+      context: { ...what.context, anchor: what.context.anchor && { ...what.context.anchor } },
       title: what.title,
       why: what.why,
       raw: what.raw,
@@ -255,10 +255,16 @@ export function from(name: string): Origin {
     make: (what) => make(what, callerOf()),
     receive(asked, answered) {
       const caller = callerOf()
-      const text = typeof answered === "string" ? answered : JSON.stringify(answered) ?? String(answered)
       try {
         return decode(typeof answered === "string" ? JSON.parse(answered) : answered)
       } catch (notOne) {
+        // 「[Fable 5.2] What JSON cannot write (a cycle, a BigInt) is kept as the engine prints it.」
+        let text: string
+        try {
+          text = typeof answered === "string" ? answered : JSON.stringify(answered) ?? String(answered)
+        } catch {
+          text = String(answered)
+        }
         return make(
           {
             severity: "error",
