@@ -25,6 +25,19 @@ export type Context = {
   anchor?: Anchor
 }
 
+// "Stringly-typed envelopes. A failure crossing a layer boundary must be the `Error` type, not a free-form string."
+/**
+ * What a program reads of an Error: a reason, and the domain whose vocabulary
+ * the reason is a word of. A2A's TASK_NOT_FOUND is a word of a2a-protocol.org;
+ * a node's own refusal is a word of that node's.
+ */
+export type Code = { domain: string; reason: string }
+
+/** Whose word an A2UI error's code is. */
+export const A2UI_DOMAIN = "a2ui.org"
+/** Whose word an A2A reason is. */
+export const A2A_DOMAIN = "a2a-protocol.org"
+
 /** The Error as it crosses: the JSON every half reads and writes. */
 export type Wire = {
   id: string
@@ -32,6 +45,8 @@ export type Wire = {
   context: Context
   title: string
   why: string
+  code?: Code
+  path?: string
   trace?: string[]
   raw?: string
   at: string
@@ -63,6 +78,10 @@ export class SacredError {
   }
   get title(): string { return this.#w.title }
   get why(): string { return this.#w.why }
+  /** What a program reads of it, with whose word it is. */
+  get code(): Code | undefined { return this.#w.code && { ...this.#w.code } }
+  /** The JSON pointer to what failed: A2UI's `path`. */
+  get path(): string | undefined { return this.#w.path }
   get trace(): string[] | undefined { return this.#w.trace && [...this.#w.trace] }
   get raw(): string | undefined { return this.#w.raw }
   get at(): string { return this.#w.at }
@@ -79,7 +98,7 @@ export class SacredError {
     for (const [field, value] of Object.entries(this.#w)) {
       if (value === undefined || value === false) continue
       if (Array.isArray(value) && value.length === 0) continue
-      out[field] = field === "context" ? withoutAbsent(this.context) : Array.isArray(value) ? [...value] : value
+      out[field] = field === "context" ? withoutAbsent(this.context) : Array.isArray(value) ? [...value] : field === "code" ? { ...(value as Code) } : value
     }
     return out as Wire
   }
@@ -116,6 +135,15 @@ function optionalStr(from: Record<string, unknown>, field: string): string | und
   if (value === undefined || value === null) return undefined
   if (typeof value !== "string") throw new NotAnError(`${field} is ${typeof value}, want string`)
   return value
+}
+
+function code(from: unknown): Code | undefined {
+  if (from === undefined || from === null) return undefined
+  if (typeof from !== "object") throw new NotAnError(`code is ${typeof from}, want a domain and a reason`)
+  const said = from as Record<string, unknown>
+  if (typeof said.domain !== "string" || said.domain === "") throw new NotAnError("its code names no domain")
+  if (typeof said.reason !== "string" || said.reason === "") throw new NotAnError("its code has no reason")
+  return { domain: said.domain, reason: said.reason }
 }
 
 function anchor(from: unknown): Anchor | undefined {
@@ -164,6 +192,8 @@ export function decode(payload: unknown): SacredError {
     },
     title: said(raw, "title"),
     why: str(raw, "why"),
+    code: code(raw.code),
+    path: optionalStr(raw, "path"),
     trace: trace === undefined ? undefined : [...(trace as string[])],
     raw: optionalStr(raw, "raw"),
     at: str(raw, "at"),
@@ -189,6 +219,10 @@ export type What = {
   title: string
   /** What was said of it: the cause's own words. */
   why: string
+  /** What a program reads of it, with whose word it is. */
+  code?: Code
+  /** The JSON pointer to what failed: A2UI's `path`. */
+  path?: string
   /** The payload that failed, whole. */
   raw?: string
   ffi_call?: string
@@ -205,6 +239,10 @@ export type Origin = {
   make(what: What): SacredError
   /** What the layer this one asked answered with, when it failed. */
   receive(asked: string, answered: unknown): SacredError
+  /** The A2UI `error` message the layer this one asked answered with. */
+  receiveA2UI(asked: string, answered: unknown): SacredError
+  /** The A2A error the layer this one asked answered with. */
+  receiveA2A(asked: string, answered: unknown): SacredError
 }
 
 // 「[Fable 5.2] The id, the time, the source and the calling line are this module's to」
@@ -225,6 +263,8 @@ export function from(name: string): Origin {
       context: { ...what.context, anchor: what.context.anchor && { ...what.context.anchor } },
       title: what.title,
       why: what.why,
+      code: what.code && { ...what.code },
+      path: what.path,
       raw: what.raw,
       at: now.toISOString(),
       source: name,
@@ -240,8 +280,13 @@ export function from(name: string): Origin {
         ? "it does not say where it happened"
         : !w.title
           ? "it has no title"
-          : undefined
+          : w.code && !w.code.domain
+            ? "its code names no domain"
+            : w.code && !w.code.reason
+              ? "its code has no reason"
+              : undefined
     if (missing) {
+      w.code = undefined
       w.raw = JSON.stringify(what)
       w.why = missing
       w.title = "an Error was made that is not one"
@@ -251,8 +296,105 @@ export function from(name: string): Origin {
     return new SacredError(MADE, w)
   }
 
+  // 「[Fable 5.2] What the renderer said is the renderer's. A2UI's error has no id, time」
+  // 「[Fable 5.2] or severity, so those are this layer's: the why says it came as an A2UI」
+  // 「[Fable 5.2] error, and the message is kept whole as the raw.」
+  function receiveA2UI(asked: string, answered: unknown, caller: string | undefined): SacredError {
+    let text: string
+    try {
+      text = typeof answered === "string" ? answered : JSON.stringify(answered) ?? String(answered)
+    } catch {
+      text = String(answered)
+    }
+    let notOne: string
+    try {
+      const message = (typeof answered === "string" ? JSON.parse(answered) : answered) as Record<string, unknown> | null
+      const said = message === null || typeof message !== "object" ? undefined : (message.error as Record<string, unknown> | undefined)
+      if (said === undefined || said === null || typeof said !== "object") notOne = "it has no error"
+      else if (typeof said.code !== "string" || said.code === "") notOne = "its error has no code"
+      else if (typeof said.message !== "string" || said.message === "") notOne = "its error has no message"
+      else if (said.surfaceId !== undefined && said.functionCallId !== undefined) notOne = "its error names both a surface and a function call"
+      else {
+        return make(
+          {
+            severity: "error",
+            context: { surface: typeof said.surfaceId === "string" ? said.surfaceId : asked },
+            title: said.message,
+            why: `${asked} said so as an A2UI error`,
+            code: { domain: A2UI_DOMAIN, reason: said.code },
+            path: typeof said.path === "string" ? said.path : undefined,
+            ffi_call: typeof said.functionCallId === "string" ? said.functionCallId : undefined,
+            raw: text,
+          },
+          caller,
+        )
+      }
+    } catch (unread) {
+      notOne = unread instanceof Error ? unread.message : String(unread)
+    }
+    return make(
+      { severity: "error", context: { surface: asked }, title: `${asked} did not answer with an A2UI error`, why: notOne, raw: text },
+      caller,
+    )
+  }
+
+  // 「[Fable 5.2] An Error inside an A2A error's details comes back as it was made. Without」
+  // 「[Fable 5.2] one, the message and the ErrorInfo's reason and domain are the other agent's;」
+  // 「[Fable 5.2] A2A's error has no id, time, place or severity, so those are this layer's.」
+  function receiveA2A(asked: string, answered: unknown, caller: string | undefined): SacredError {
+    let text: string
+    try {
+      text = typeof answered === "string" ? answered : JSON.stringify(answered) ?? String(answered)
+    } catch {
+      text = String(answered)
+    }
+    let notOne: string
+    try {
+      const said = (typeof answered === "string" ? JSON.parse(answered) : answered) as Record<string, unknown> | null
+      if (said === null || typeof said !== "object") throw new NotAnError("it is no object")
+      const details = Array.isArray(said.details) ? (said.details as Record<string, unknown>[]) : []
+      let info: Record<string, unknown> | undefined
+      for (const detail of details) {
+        if (detail === null || typeof detail !== "object") continue
+        if (detail["@type"] === A2A_STRUCT && SACRED_ERROR_DETAIL in detail) {
+          try {
+            return decode(detail[SACRED_ERROR_DETAIL])
+          } catch (inside) {
+            throw new NotAnError(`the Error in its details is not one: ${inside instanceof Error ? inside.message : String(inside)}`)
+          }
+        }
+        if (detail["@type"] === A2A_ERROR_INFO) info = detail
+      }
+      if (typeof said.message !== "string" || said.message === "") notOne = "it has no message"
+      else if (info === undefined) notOne = "its details name no reason"
+      else if (typeof info.reason !== "string" || info.reason === "") notOne = "its ErrorInfo has no reason"
+      else if (typeof info.domain !== "string" || info.domain === "") notOne = "its ErrorInfo names no domain"
+      else {
+        return make(
+          {
+            severity: "error",
+            context: { surface: asked },
+            title: said.message,
+            why: `${asked} said so as an A2A error`,
+            code: { domain: info.domain, reason: info.reason },
+            raw: text,
+          },
+          caller,
+        )
+      }
+    } catch (unread) {
+      notOne = unread instanceof Error ? unread.message : String(unread)
+    }
+    return make(
+      { severity: "error", context: { surface: asked }, title: `${asked} did not answer with an A2A error`, why: notOne, raw: text },
+      caller,
+    )
+  }
+
   return {
     make: (what) => make(what, callerOf()),
+    receiveA2UI: (asked, answered) => receiveA2UI(asked, answered, callerOf()),
+    receiveA2A: (asked, answered) => receiveA2A(asked, answered, callerOf()),
     receive(asked, answered) {
       const caller = callerOf()
       try {
@@ -301,4 +443,76 @@ export function anchored(error: SacredError, at: Anchor): SacredError {
   const w = error.toJSON()
   if (w.context.anchor) return error
   return new SacredError(MADE, { ...w, context: { ...w.context, anchor: { ...at } } })
+}
+
+// "that A2UI and A2A say real things about the error and it mostly alligns with sacred-error already"
+// "would rather have that relationship be explicit"
+// "sacred needs to cohere with A2UI idea of presenting an error to the user"
+
+/** The payload under A2UI v1.0's top-level `error` key (https://a2ui.org/specification/v1.0-a2ui/#error). */
+export type A2UIError = {
+  code: string
+  message: string
+  surfaceId?: string
+  functionCallId?: string
+  path?: string
+}
+
+// 「[Fable 5.2] A2UI requires a code, and an Error made without one is not given one here.」
+/**
+ * The error as A2UI's `error`: its code, its title as the message, where it
+ * happened as the surface or the call that failed, and its path.
+ */
+export function asA2UI(error: SacredError): A2UIError {
+  if (!error.code) throw new NotAnError(`"${error.title}" has no code, and A2UI's error requires one`)
+  const said: A2UIError = { code: error.code.reason, message: error.title }
+  if (error.ffi_call) said.functionCallId = error.ffi_call
+  else said.surfaceId = error.context.surface
+  if (error.path !== undefined) said.path = error.path
+  return said
+}
+
+/** A2UI's `ValidationResult` severities. */
+export type A2UISeverity = "error" | "warning" | "info"
+
+/** The severity as A2UI spells it. A2UI has no panic, and a panic is an error there. */
+export function a2uiSeverity(severity: Severity): A2UISeverity {
+  return severity === "warn" ? "warning" : severity === "info" ? "info" : "error"
+}
+
+/** Reads A2UI's spelling. A label outside its three is not one. */
+export function fromA2UISeverity(label: string): Severity | undefined {
+  return label === "error" ? "error" : label === "warning" ? "warn" : label === "info" ? "info" : undefined
+}
+
+// "would rather have that relationship be explicit"
+
+/** The A2A detail that names the reason and its domain. */
+export const A2A_ERROR_INFO = "type.googleapis.com/google.rpc.ErrorInfo"
+/** The A2A detail an Error rides in, whole, under `SACRED_ERROR_DETAIL`. */
+export const A2A_STRUCT = "type.googleapis.com/google.protobuf.Struct"
+export const SACRED_ERROR_DETAIL = "sacredError"
+
+/**
+ * A2A's error as it is told to a client
+ * (https://a2a-protocol.org/latest/specification/#332-error-handling): a
+ * human-readable message, and typed details, each naming its `@type`.
+ */
+export type A2AError = { message: string; details: Record<string, unknown>[] }
+
+// 「[Fable 5.2] A2A names a reason for every error, and an Error made without a code is not given one.」
+/**
+ * The error as A2A's error: its title as the message, its code as the
+ * ErrorInfo detail, and the error itself, whole, as a Struct detail.
+ */
+export function asA2A(error: SacredError): A2AError {
+  const code = error.code
+  if (!code) throw new NotAnError(`"${error.title}" has no code, and A2A's error names a reason`)
+  return {
+    message: error.title,
+    details: [
+      { "@type": A2A_ERROR_INFO, reason: code.reason, domain: code.domain },
+      { "@type": A2A_STRUCT, [SACRED_ERROR_DETAIL]: error.toJSON() },
+    ],
+  }
 }

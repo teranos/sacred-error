@@ -72,6 +72,8 @@ type wire struct {
 	Context        Context  `json:"context"`
 	Title          string   `json:"title"`
 	Why            string   `json:"why"`
+	Code           *Code    `json:"code,omitempty"`
+	Path           string   `json:"path,omitempty"`
 	Trace          []string `json:"trace,omitempty"`
 	Raw            string   `json:"raw,omitempty"`
 	At             string   `json:"at"`
@@ -88,6 +90,7 @@ func (e Error) ID() string           { return e.w.ID }
 func (e Error) Severity() Severity   { return e.w.Severity }
 func (e Error) Title() string        { return e.w.Title }
 func (e Error) Why() string          { return e.w.Why }
+func (e Error) Path() string         { return e.w.Path }
 func (e Error) Trace() []string      { return append([]string(nil), e.w.Trace...) }
 func (e Error) Raw() string          { return e.w.Raw }
 func (e Error) At() string           { return e.w.At }
@@ -107,6 +110,23 @@ func (e Error) Context() Context {
 		c.Anchor = &at
 	}
 	return c
+}
+
+// "Stringly-typed envelopes. A failure crossing a layer boundary must be the `Error` type, not a free-form string."
+// 「[Fable 5.2] Code is what a program reads of an Error: a reason, and the domain whose」
+// 「[Fable 5.2] vocabulary the reason is a word of. A2A's TASK_NOT_FOUND is a word of」
+// 「[Fable 5.2] a2a-protocol.org; a node's own refusal is a word of that node's.」
+type Code struct {
+	Domain string `json:"domain"`
+	Reason string `json:"reason"`
+}
+
+// 「[Fable 5.2] Code is the Error's code, and whether it has one.」
+func (e Error) Code() (Code, bool) {
+	if e.w.Code == nil {
+		return Code{}, false
+	}
+	return *e.w.Code, true
 }
 
 // 「[Opus 5.5] Error renders the value for a reader. The title is this side's finding;」
@@ -185,6 +205,10 @@ func (w wire) unmade() string {
 		return "it does not say where it happened"
 	case w.Title == "":
 		return "it has no title"
+	case w.Code != nil && w.Code.Domain == "":
+		return "its code names no domain"
+	case w.Code != nil && w.Code.Reason == "":
+		return "its code has no reason"
 	}
 	return ""
 }

@@ -12,6 +12,10 @@ public struct What: Sendable {
     public var title: String
     /// 「[Fable 5.2] What was said of it: the cause's own words.」
     public var why: String
+    /// 「[Fable 5.2] What a program reads of it, with whose word it is.」
+    public var code: Code?
+    /// 「[Fable 5.2] The JSON pointer to what failed: A2UI's `path`.」
+    public var path: String?
     /// 「[Fable 5.2] The payload that failed, whole.」
     public var raw: String?
     public var ffiCall: String?
@@ -21,8 +25,11 @@ public struct What: Sendable {
 
     public init(
         severity: Severity, context: Context, title: String, why: String, raw: String? = nil,
-        ffiCall: String? = nil, jsStack: String? = nil, rawStderr: String? = nil, requiresReload: Bool = false
+        ffiCall: String? = nil, jsStack: String? = nil, rawStderr: String? = nil, requiresReload: Bool = false,
+        code: Code? = nil, path: String? = nil
     ) {
+        self.code = code
+        self.path = path
         self.severity = severity
         self.context = context
         self.title = title
@@ -61,8 +68,9 @@ public final class Origin: @unchecked Sendable {
             context: what.context, title: what.title, why: what.why, raw: what.raw,
             at: ISO8601DateFormatter().string(from: now), source: name, ffiCall: what.ffiCall,
             location: "\(file):\(line)", jsStack: what.jsStack, rawStderr: what.rawStderr,
-            requiresReload: what.requiresReload)
+            requiresReload: what.requiresReload, code: what.code, path: what.path)
         if let missing = e.unmade {
+            e.code = nil
             e.raw = String(describing: what)
             e.why = missing
             e.title = "an Error was made that is not one"

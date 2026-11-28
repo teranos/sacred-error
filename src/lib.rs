@@ -32,6 +32,10 @@ struct Wire {
     context: Context,
     title: String,
     why: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code: Option<Code>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     trace: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,6 +64,10 @@ impl Wire {
             Some("it does not say where it happened")
         } else if self.title.is_empty() {
             Some("it has no title")
+        } else if self.code.as_ref().is_some_and(|c| c.domain.is_empty()) {
+            Some("its code names no domain")
+        } else if self.code.as_ref().is_some_and(|c| c.reason.is_empty()) {
+            Some("its code has no reason")
         } else {
             None
         }
@@ -104,6 +112,16 @@ impl Error {
     #[must_use]
     pub fn why(&self) -> &str {
         &self.w.why
+    }
+    /// 「[Fable 5.2] What a program reads of it, with whose word it is.」
+    #[must_use]
+    pub fn code(&self) -> Option<&Code> {
+        self.w.code.as_ref()
+    }
+    /// 「[Fable 5.2] The JSON pointer to what failed: A2UI's `path`.」
+    #[must_use]
+    pub fn path(&self) -> Option<&str> {
+        self.w.path.as_deref()
     }
     #[must_use]
     pub fn trace(&self) -> &[String] {
@@ -182,6 +200,10 @@ pub struct What {
     pub title: String,
     /// 「[Fable 5.2] What was said of it: the cause's own words.」
     pub why: String,
+    /// 「[Fable 5.2] What a program reads of it, with whose word it is.」
+    pub code: Option<Code>,
+    /// 「[Fable 5.2] The JSON pointer to what failed: A2UI's `path`.」
+    pub path: Option<String>,
     /// 「[Fable 5.2] The payload that failed, whole.」
     pub raw: Option<String>,
     pub ffi_call: Option<String>,
@@ -210,6 +232,8 @@ impl What {
             },
             title: title.into(),
             why: why.into(),
+            code: None,
+            path: None,
             raw: None,
             ffi_call: None,
             location: None,
@@ -252,6 +276,8 @@ impl Origin {
             context: what.context,
             title: what.title,
             why: what.why,
+            code: what.code,
+            path: what.path,
             trace: Vec::new(),
             raw: what.raw,
             at,
@@ -313,6 +339,273 @@ impl Origin {
                 self.make(what)
             }
         }
+    }
+}
+
+// "that A2UI and A2A say real things about the error and it mostly alligns with sacred-error already"
+// "would rather have that relationship be explicit"
+// "sacred needs to cohere with A2UI idea of presenting an error to the user"
+/// 「[Fable 5.2] The payload under A2UI v1.0's top-level `error` key」
+/// 「[Fable 5.2] (<https://a2ui.org/specification/v1.0-a2ui/#error>). `surface_id` and」
+/// 「[Fable 5.2] `function_call_id` are mutually exclusive there, and so they are here.」
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct A2uiError {
+    pub code: String,
+    pub message: String,
+    #[serde(rename = "surfaceId", default, skip_serializing_if = "Option::is_none")]
+    pub surface_id: Option<String>,
+    #[serde(
+        rename = "functionCallId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub function_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct A2uiMessage {
+    error: Option<A2uiError>,
+}
+
+impl Error {
+    /// 「[Fable 5.2] The Error as A2UI's `error`: its code, its title as the message,」
+    /// 「[Fable 5.2] where it happened as the surface or the call that failed, and its」
+    /// 「[Fable 5.2] path. A2UI requires a code, and an Error made without one is not」
+    /// 「[Fable 5.2] given one here.」
+    ///
+    /// # Errors
+    ///
+    /// When the Error has no code.
+    pub fn as_a2ui(&self) -> Result<A2uiError, String> {
+        let Some(code) = self.w.code.as_ref().map(|c| c.reason.clone()) else {
+            return Err(format!(
+                "{:?} has no code, and A2UI's error requires one",
+                self.w.title
+            ));
+        };
+        let call = self.w.ffi_call.clone();
+        Ok(A2uiError {
+            code,
+            message: self.w.title.clone(),
+            surface_id: if call.is_none() {
+                Some(self.w.context.surface.clone())
+            } else {
+                None
+            },
+            function_call_id: call,
+            path: self.w.path.clone(),
+        })
+    }
+}
+
+impl Origin {
+    /// 「[Fable 5.2] The A2UI `error` message `asked` answered with. Its code, message,」
+    /// 「[Fable 5.2] surface, call and path are the renderer's. A2UI's error has no id,」
+    /// 「[Fable 5.2] time or severity, so those are this layer's: the why says it came as」
+    /// 「[Fable 5.2] an A2UI error, and the message is kept whole as the raw. An answer」
+    /// 「[Fable 5.2] that is not an A2UI error is this layer's finding, as with `receive`.」
+    #[track_caller]
+    pub fn receive_a2ui(&self, asked: &str, answered: &str) -> Error {
+        let not_one = match serde_json::from_str::<A2uiMessage>(answered) {
+            Err(e) => e.to_string(),
+            Ok(A2uiMessage { error: None }) => "it has no error".to_string(),
+            Ok(A2uiMessage { error: Some(said) }) => {
+                if said.code.is_empty() {
+                    "its error has no code".to_string()
+                } else if said.message.is_empty() {
+                    "its error has no message".to_string()
+                } else if said.surface_id.is_some() && said.function_call_id.is_some() {
+                    "its error names both a surface and a function call".to_string()
+                } else {
+                    let mut what = What::new(
+                        Severity::Error,
+                        said.surface_id.unwrap_or_else(|| asked.to_string()),
+                        said.message,
+                        format!("{asked} said so as an A2UI error"),
+                    );
+                    what.code = Some(Code::new(A2UI_DOMAIN, said.code));
+                    what.path = said.path;
+                    what.ffi_call = said.function_call_id;
+                    what.raw = Some(answered.to_string());
+                    return self.make(what);
+                }
+            }
+        };
+        let mut what = What::new(
+            Severity::Error,
+            asked,
+            format!("{asked} did not answer with an A2UI error"),
+            not_one,
+        );
+        what.raw = Some(answered.to_string());
+        self.make(what)
+    }
+}
+
+impl Severity {
+    /// 「[Fable 5.2] As A2UI's `ValidationResult` spells it: error, warning or info.」
+    /// 「[Fable 5.2] A2UI has no panic, and a panic is an error there.」
+    #[must_use]
+    pub fn a2ui(self) -> &'static str {
+        match self {
+            Self::Warn => "warning",
+            Self::Info => "info",
+            Self::Error | Self::Panic => "error",
+        }
+    }
+
+    /// 「[Fable 5.2] Reads A2UI's spelling. A label outside its three is not one.」
+    #[must_use]
+    pub fn from_a2ui(label: &str) -> Option<Self> {
+        match label {
+            "error" => Some(Self::Error),
+            "warning" => Some(Self::Warn),
+            "info" => Some(Self::Info),
+            _ => None,
+        }
+    }
+}
+
+// "Stringly-typed envelopes. A failure crossing a layer boundary must be the `Error` type, not a free-form string."
+/// 「[Fable 5.2] What a program reads of an Error: a reason, and the domain whose」
+/// 「[Fable 5.2] vocabulary the reason is a word of. A2A's `TASK_NOT_FOUND` is a word of」
+/// 「[Fable 5.2] `a2a-protocol.org`; a node's own refusal is a word of that node's.」
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Code {
+    pub domain: String,
+    pub reason: String,
+}
+
+impl Code {
+    pub fn new(domain: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            domain: domain.into(),
+            reason: reason.into(),
+        }
+    }
+}
+
+/// 「[Fable 5.2] Whose word an A2UI error's code is.」
+pub const A2UI_DOMAIN: &str = "a2ui.org";
+/// 「[Fable 5.2] Whose word an A2A reason is.」
+pub const A2A_DOMAIN: &str = "a2a-protocol.org";
+/// 「[Fable 5.2] The A2A detail that names the reason and its domain.」
+pub const A2A_ERROR_INFO: &str = "type.googleapis.com/google.rpc.ErrorInfo";
+/// 「[Fable 5.2] The A2A detail an Error rides in, whole, under [`SACRED_ERROR_DETAIL`].」
+pub const A2A_STRUCT: &str = "type.googleapis.com/google.protobuf.Struct";
+pub const SACRED_ERROR_DETAIL: &str = "sacredError";
+
+// "that A2UI and A2A say real things about the error and it mostly alligns with sacred-error already"
+// "would rather have that relationship be explicit"
+/// 「[Fable 5.2] A2A's error as it is told to a client」
+/// 「[Fable 5.2] (<https://a2a-protocol.org/latest/specification/#332-error-handling>): a」
+/// 「[Fable 5.2] human-readable message, and typed details, each naming its `@type`.」
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct A2aError {
+    #[serde(default)]
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<serde_json::Map<String, serde_json::Value>>,
+}
+
+impl Error {
+    /// 「[Fable 5.2] The Error as A2A's error: its title as the message, its code as」
+    /// 「[Fable 5.2] the `ErrorInfo` detail, and the Error itself, whole, as a `Struct`」
+    /// 「[Fable 5.2] detail. A2A names a reason for every error, and an Error made」
+    /// 「[Fable 5.2] without a code is not given one.」
+    ///
+    /// # Errors
+    ///
+    /// When the Error has no code, or does not serialize.
+    pub fn as_a2a(&self) -> Result<A2aError, String> {
+        let Some(code) = self.w.code.as_ref() else {
+            return Err(format!(
+                "{:?} has no code, and A2A's error names a reason",
+                self.w.title
+            ));
+        };
+        let whole = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        let mut info = serde_json::Map::new();
+        info.insert("@type".into(), A2A_ERROR_INFO.into());
+        info.insert("reason".into(), code.reason.clone().into());
+        info.insert("domain".into(), code.domain.clone().into());
+        let mut carried = serde_json::Map::new();
+        carried.insert("@type".into(), A2A_STRUCT.into());
+        carried.insert(SACRED_ERROR_DETAIL.into(), whole);
+        Ok(A2aError {
+            message: self.w.title.clone(),
+            details: vec![info, carried],
+        })
+    }
+}
+
+impl Origin {
+    /// 「[Fable 5.2] The A2A error `asked` answered with. An Error inside its details」
+    /// 「[Fable 5.2] comes back as it was made. Without one, the message and the」
+    /// 「[Fable 5.2] `ErrorInfo`'s reason and domain are the other agent's; A2A's error has」
+    /// 「[Fable 5.2] no id, time, place or severity, so those are this layer's: the why」
+    /// 「[Fable 5.2] says it came as an A2A error, and it is kept whole as the raw. An」
+    /// 「[Fable 5.2] answer that is not an A2A error is this layer's finding.」
+    #[track_caller]
+    pub fn receive_a2a(&self, asked: &str, answered: &str) -> Error {
+        let not_one = match serde_json::from_str::<A2aError>(answered) {
+            Err(e) => e.to_string(),
+            Ok(said) => 'read: {
+                let mut info = None;
+                for detail in &said.details {
+                    let kind = detail.get("@type").and_then(|t| t.as_str());
+                    if let (Some(A2A_STRUCT), Some(inside)) =
+                        (kind, detail.get(SACRED_ERROR_DETAIL))
+                    {
+                        match serde_json::from_value::<Error>(inside.clone()) {
+                            Ok(made) => return made,
+                            Err(e) => {
+                                break 'read format!("the Error in its details is not one: {e}")
+                            }
+                        }
+                    }
+                    if kind == Some(A2A_ERROR_INFO) {
+                        info = Some(detail);
+                    }
+                }
+                let word = |field: &str| {
+                    info.and_then(|i| i.get(field))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                let (reason, domain) = (word("reason"), word("domain"));
+                if said.message.is_empty() {
+                    "it has no message".to_string()
+                } else if info.is_none() {
+                    "its details name no reason".to_string()
+                } else if reason.is_empty() {
+                    "its ErrorInfo has no reason".to_string()
+                } else if domain.is_empty() {
+                    "its ErrorInfo names no domain".to_string()
+                } else {
+                    let mut what = What::new(
+                        Severity::Error,
+                        asked,
+                        said.message,
+                        format!("{asked} said so as an A2A error"),
+                    );
+                    what.code = Some(Code { domain, reason });
+                    what.raw = Some(answered.to_string());
+                    return self.make(what);
+                }
+            }
+        };
+        let mut what = What::new(
+            Severity::Error,
+            asked,
+            format!("{asked} did not answer with an A2A error"),
+            not_one,
+        );
+        what.raw = Some(answered.to_string());
+        self.make(what)
     }
 }
 
@@ -535,6 +828,168 @@ mod tests {
         assert_eq!(received.title(), "peer did not answer with an Error");
         assert_eq!(received.raw(), Some("not UTF-8, as base64: //54"));
         assert_eq!(HERE.receive_bytes("peer", b"plain").raw(), Some("plain"));
+    }
+
+    // "sacred needs to cohere with A2UI idea of presenting an error to the user"
+    #[test]
+    fn an_error_is_written_as_a2uis_error() {
+        let mut what = What::new(
+            Severity::Error,
+            "user_profile_card",
+            "Expected stringOrPath, got integer",
+            "",
+        );
+        what.code = Some(Code::new(A2UI_DOMAIN, "VALIDATION_FAILED"));
+        what.path = Some("/components/0/text".into());
+        let said = HERE.make(what).as_a2ui().unwrap();
+        // The spec's own example, "Standard validation error format".
+        assert_eq!(
+            json!({ "error": said }),
+            json!({"error": {"code": "VALIDATION_FAILED", "surfaceId": "user_profile_card", "path": "/components/0/text", "message": "Expected stringOrPath, got integer"}})
+        );
+    }
+
+    #[test]
+    fn an_error_with_no_code_is_not_written_as_a2ui() {
+        let refused = HERE
+            .make(What::new(Severity::Error, "s", "the store is gone", ""))
+            .as_a2ui();
+        assert!(refused.unwrap_err().contains("the store is gone"));
+    }
+
+    #[test]
+    fn an_a2ui_error_is_received() {
+        // The spec's own example, "error (Function Invocation Error)".
+        let answered = r#"{"version":"1.0","error":{"code":"INVALID_FUNCTION_CALL","message":"Malformed callRendererFunction payload.","functionCallId":"delete_file_call_9"}}"#;
+        let received = HERE.receive_a2ui("the renderer", answered);
+        assert_eq!(
+            received.code(),
+            Some(&Code::new("a2ui.org", "INVALID_FUNCTION_CALL"))
+        );
+        assert_eq!(received.title(), "Malformed callRendererFunction payload.");
+        assert_eq!(received.ffi_call(), Some("delete_file_call_9"));
+        assert_eq!(received.why(), "the renderer said so as an A2UI error");
+        assert_eq!(received.raw(), Some(answered));
+        assert_eq!(received.source(), Some("here"));
+        let back = received.as_a2ui().unwrap();
+        assert_eq!(back.function_call_id.as_deref(), Some("delete_file_call_9"));
+        assert_eq!(back.surface_id, None, "what came is not what goes back");
+    }
+
+    #[test]
+    fn what_is_no_a2ui_error_is_this_layers_finding() {
+        for answered in [
+            r#"{"version":"1.0","action":{}}"#,
+            r#"{"error":{"message":"m"}}"#,
+            r#"{"error":{"code":"VALIDATION_FAILED","message":""}}"#,
+            r#"{"error":{"code":"c","message":"m","surfaceId":"s","functionCallId":"f"}}"#,
+            "<html>",
+            r#"{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1"}"#,
+        ] {
+            let received = HERE.receive_a2ui("the renderer", answered);
+            assert_eq!(
+                received.title(),
+                "the renderer did not answer with an A2UI error"
+            );
+            assert_eq!(received.raw(), Some(answered));
+            assert!(!received.why().is_empty());
+        }
+    }
+
+    #[test]
+    fn severity_in_a2uis_spelling() {
+        assert_eq!(Severity::Warn.a2ui(), "warning");
+        assert_eq!(Severity::Panic.a2ui(), "error");
+        for label in ["error", "warning", "info"] {
+            assert_eq!(Severity::from_a2ui(label).unwrap().a2ui(), label);
+        }
+        assert_eq!(Severity::from_a2ui("warn"), None);
+    }
+
+    // "would rather have that relationship be explicit"
+    #[test]
+    fn an_error_crosses_a2a_whole() {
+        let mut what = What::new(
+            Severity::Warn,
+            "reach:grant",
+            "the line was refused",
+            "the vault is ROOT's in the compiled table",
+        );
+        what.code = Some(Code::new("qntx", "not_allowed"));
+        what.path = Some("/path".into());
+        let made = HERE.make(what).pass("q carried it to kapteyn");
+
+        let said = made.as_a2a().unwrap();
+        assert_eq!(said.message, "the line was refused");
+        assert_eq!(
+            Value::Object(said.details[0].clone()),
+            json!({"@type": A2A_ERROR_INFO, "reason": "not_allowed", "domain": "qntx"})
+        );
+        let received = HERE.receive_a2a("kapteyn", &serde_json::to_string(&said).unwrap());
+        assert_eq!(received, made, "what was received is not what was made");
+    }
+
+    #[test]
+    fn an_error_with_no_code_is_not_written_as_a2a() {
+        let refused = HERE
+            .make(What::new(Severity::Error, "s", "the store is gone", ""))
+            .as_a2a();
+        assert!(refused.unwrap_err().contains("the store is gone"));
+    }
+
+    #[test]
+    fn an_a2a_error_is_received() {
+        // The reason and domain as a2a-go writes them (errordetails, ErrorInfo).
+        let answered = r#"{"message":"task not found","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"a2a-protocol.org","reason":"TASK_NOT_FOUND"}]}"#;
+        let received = HERE.receive_a2a("the agent at kapteyn", answered);
+        assert_eq!(
+            received.code(),
+            Some(&Code::new(A2A_DOMAIN, "TASK_NOT_FOUND"))
+        );
+        assert_eq!(received.title(), "task not found");
+        assert_eq!(
+            received.why(),
+            "the agent at kapteyn said so as an A2A error"
+        );
+        assert_eq!(received.raw(), Some(answered));
+        assert_eq!(received.source(), Some("here"));
+    }
+
+    #[test]
+    fn what_is_no_a2a_error_is_this_layers_finding() {
+        for answered in [
+            r#"{"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"a2a-protocol.org","reason":"TASK_NOT_FOUND"}]}"#,
+            r#"{"message":"task not found"}"#,
+            r#"{"message":"m","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TASK_NOT_FOUND"}]}"#,
+            r#"{"message":"m","details":[{"@type":"type.googleapis.com/google.protobuf.Struct","sacredError":{"id":"x"}}]}"#,
+            "<html>",
+        ] {
+            let received = HERE.receive_a2a("the agent", answered);
+            assert_eq!(
+                received.title(),
+                "the agent did not answer with an A2A error"
+            );
+            assert_eq!(received.raw(), Some(answered));
+            assert!(!received.why().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_code_that_is_half_a_code_is_not_the_shape() {
+        for code in [
+            r#""not_allowed""#,
+            r#"{"reason":"not_allowed"}"#,
+            r#"{"domain":"qntx","reason":""}"#,
+        ] {
+            let answered = format!(
+                r#"{{"id":"x","severity":"warn","context":{{"surface":"s"}},"title":"t","why":"","at":"1","code":{code}}}"#
+            );
+            assert_eq!(
+                HERE.receive("peer", &answered).title(),
+                "peer did not answer with an Error",
+                "{code}"
+            );
+        }
     }
 
     #[test]

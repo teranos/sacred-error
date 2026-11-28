@@ -35,6 +35,20 @@ public struct Context: Codable, Equatable, Sendable {
     }
 }
 
+// "Stringly-typed envelopes. A failure crossing a layer boundary must be the `Error` type, not a free-form string."
+/// 「[Fable 5.2] What a program reads of an Error: a reason, and the domain whose」
+/// 「[Fable 5.2] vocabulary the reason is a word of. A2A's `TASK_NOT_FOUND` is a word of」
+/// 「[Fable 5.2] `a2a-protocol.org`; a node's own refusal is a word of that node's.」
+public struct Code: Codable, Equatable, Sendable {
+    public var domain: String
+    public var reason: String
+
+    public init(domain: String, reason: String) {
+        self.domain = domain
+        self.reason = reason
+    }
+}
+
 /// One failure, whole. It is an `Error` in Swift's sense too, so it is what
 /// is thrown: what crosses a boundary is this value, never its words.
 ///
@@ -48,6 +62,10 @@ public struct SacredError: Error, Codable, Equatable, Sendable {
     public internal(set) var context: Context
     public internal(set) var title: String
     public internal(set) var why: String
+    /// 「[Fable 5.2] What a program reads of it, with whose word it is.」
+    public internal(set) var code: Code?
+    /// 「[Fable 5.2] The JSON pointer to what failed: A2UI's `path`.」
+    public internal(set) var path: String?
     public internal(set) var trace: [String]
     public internal(set) var raw: String?
     public internal(set) var at: String
@@ -62,8 +80,10 @@ public struct SacredError: Error, Codable, Equatable, Sendable {
         id: String, severity: Severity, context: Context, title: String, why: String,
         trace: [String] = [], raw: String? = nil, at: String, source: String? = nil,
         ffiCall: String? = nil, location: String? = nil, jsStack: String? = nil,
-        rawStderr: String? = nil, requiresReload: Bool = false
+        rawStderr: String? = nil, requiresReload: Bool = false, code: Code? = nil, path: String? = nil
     ) {
+        self.code = code
+        self.path = path
         self.id = id
         self.severity = severity
         self.context = context
@@ -82,7 +102,7 @@ public struct SacredError: Error, Codable, Equatable, Sendable {
 
     // The wire's own spelling, which is serde's: snake_case, as lib.rs writes it.
     enum CodingKeys: String, CodingKey {
-        case id, severity, context, title, why, trace, raw, at, source, location
+        case id, severity, context, title, why, code, path, trace, raw, at, source, location
         case ffiCall = "ffi_call"
         case jsStack = "js_stack"
         case rawStderr = "raw_stderr"
@@ -96,6 +116,8 @@ public struct SacredError: Error, Codable, Equatable, Sendable {
         context = try c.decode(Context.self, forKey: .context)
         title = try c.decode(String.self, forKey: .title)
         why = try c.decode(String.self, forKey: .why)
+        code = try c.decodeIfPresent(Code.self, forKey: .code)
+        path = try c.decodeIfPresent(String.self, forKey: .path)
         trace = try c.decodeIfPresent([String].self, forKey: .trace) ?? []
         raw = try c.decodeIfPresent(String.self, forKey: .raw)
         at = try c.decode(String.self, forKey: .at)
@@ -115,6 +137,8 @@ public struct SacredError: Error, Codable, Equatable, Sendable {
         if id.isEmpty { return "it has no id" }
         if context.surface.isEmpty { return "it does not say where it happened" }
         if title.isEmpty { return "it has no title" }
+        if let code, code.domain.isEmpty { return "its code names no domain" }
+        if let code, code.reason.isEmpty { return "its code has no reason" }
         return nil
     }
 
@@ -143,6 +167,8 @@ public struct SacredError: Error, Codable, Equatable, Sendable {
         try c.encode(context, forKey: .context)
         try c.encode(title, forKey: .title)
         try c.encode(why, forKey: .why)
+        try c.encodeIfPresent(code, forKey: .code)
+        try c.encodeIfPresent(path, forKey: .path)
         if !trace.isEmpty { try c.encode(trace, forKey: .trace) }
         try c.encodeIfPresent(raw, forKey: .raw)
         try c.encode(at, forKey: .at)
