@@ -151,7 +151,7 @@ final class AnErrorAndA2UIsError: XCTestCase {
             What(
                 severity: .error, context: Context(surface: "user_profile_card"),
                 title: "Expected stringOrPath, got integer", why: "", code: "VALIDATION_FAILED", path: "/components/0/text"))
-        // The spec's own example, "Standard validation error format".
+        // 「[Fable 5.2] The spec's own example, "Standard validation error format".」
         XCTAssertEqual(
             try made.asA2UI(),
             A2UIError(
@@ -165,7 +165,7 @@ final class AnErrorAndA2UIsError: XCTestCase {
     }
 
     func testAnA2UIErrorIsReceived() throws {
-        // The spec's own example, "error (Function Invocation Error)".
+        // 「[Fable 5.2] The spec's own example, "error (Function Invocation Error)".」
         let answered =
             #"{"version":"1.0","error":{"code":"INVALID_FUNCTION_CALL","message":"Malformed callRendererFunction payload.","functionCallId":"delete_file_call_9"}}"#
         let received = here.receiveA2UI("the renderer", Data(answered.utf8))
