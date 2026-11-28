@@ -19,16 +19,16 @@ import (
 	"github.com/getsentry/sentry-go"
 )
 
-// Reporting is how a binary reports what a person was shown.
+// 「[Opus 5.5] Reporting is how a binary reports what a person was shown.」
 type Reporting struct {
-	// Client is the binary's Sentry options: where to, as what release, and
-	// whatever else it sends. Its BeforeSend is kept, after this package's.
+	// 「[Opus 5.5] Client is the binary's Sentry options: where to, as what release, and」
+	// 「[Opus 5.5] whatever else it sends. Its BeforeSend is kept, after this package's.」
 	Client sentry.ClientOptions
-	// PerDay is how many failures this binary reports in one UTC day.
+	// 「[Opus 5.5] PerDay is how many failures this binary reports in one UTC day.」
 	PerDay int
 }
 
-// shownTag marks an event that came through Shown.
+// 「[Opus 5.5] shownTag marks an event that came through Shown.」
 const shownTag = "sacred.shown"
 
 // 「[Opus 5.5] How many ids a day are held to report each once.」
@@ -50,9 +50,9 @@ var (
 	current     *reporter
 )
 
-// Report starts the binary's Sentry client. An error event that did not come
-// through Shown is dropped before it leaves; what else the binary sends is as
-// its options say.
+// 「[Opus 5.5] Report starts the binary's Sentry client. An error event that did not come」
+// 「[Opus 5.5] through Shown is dropped before it leaves; what else the binary sends is as」
+// 「[Opus 5.5] its options say.」
 func Report(r Reporting) error {
 	if r.Client.Dsn == "" {
 		return nil
@@ -68,7 +68,7 @@ func Report(r Reporting) error {
 	return nil
 }
 
-// onlyShown lets an error event leave only when Shown made it.
+// 「[Opus 5.5] onlyShown lets an error event leave only when Shown made it.」
 func onlyShown(next func(*sentry.Event, *sentry.EventHint) *sentry.Event) func(*sentry.Event, *sentry.EventHint) *sentry.Event {
 	return func(event *sentry.Event, hint *sentry.EventHint) *sentry.Event {
 		if event.Tags[shownTag] != "true" {
@@ -85,9 +85,9 @@ func newReporter(now func() time.Time, perDay int, send func(*sentry.Event)) *re
 	return &reporter{now: now, perDay: perDay, ids: map[string]bool{}, send: send}
 }
 
-// Shown reports the Error a person was shown, as they saw it. cause is the
-// failure under it, whose stack says where in the code it came from. Once for
-// its id, and while today's budget holds. It says whether the report left.
+// 「[Opus 5.5] Shown reports the Error a person was shown, as they saw it. cause is the」
+// 「[Opus 5.5] failure under it, whose stack says where in the code it came from. Once for」
+// 「[Opus 5.5] its id, and while today's budget holds. It says whether the report left.」
 func Shown(seen *Error, cause error) bool {
 	reportingMu.Lock()
 	r := current
@@ -174,7 +174,7 @@ func sentryLevel(s Severity) sentry.Level {
 	return sentry.LevelError
 }
 
-// Withheld is how many failures today's budget held back.
+// 「[Opus 5.5] Withheld is how many failures today's budget held back.」
 func Withheld() int {
 	reportingMu.Lock()
 	r := current
@@ -187,5 +187,5 @@ func Withheld() int {
 	return r.withheld
 }
 
-// Flush waits up to timeout for what was reported to leave.
+// 「[Opus 5.5] Flush waits up to timeout for what was reported to leave.」
 func Flush(timeout time.Duration) bool { return sentry.Flush(timeout) }
