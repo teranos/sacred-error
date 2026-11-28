@@ -22,7 +22,7 @@ func TestAnErrorIsWrittenAsA2UIsError(t *testing.T) {
 	require.NoError(t, err)
 	wire, err := json.Marshal(map[string]any{"error": said})
 	require.NoError(t, err)
-	// The spec's own example, "Standard validation error format".
+	// 「[Fable 5.2] The spec's own example, "Standard validation error format".」
 	assert.JSONEq(t, `{"error":{"code":"VALIDATION_FAILED","surfaceId":"user_profile_card","path":"/components/0/text","message":"Expected stringOrPath, got integer"}}`, string(wire))
 }
 
@@ -36,7 +36,7 @@ func TestAnErrorWithNoCodeIsNotWrittenAsA2UI(t *testing.T) {
 // 「[Fable 5.2] What the renderer said is the renderer's; what A2UI does not carry is said」
 // 「[Fable 5.2] to be this layer's, and the message is kept whole.」
 func TestAnA2UIErrorIsReceived(t *testing.T) {
-	// The spec's own example, "error (Function Invocation Error)".
+	// 「[Fable 5.2] The spec's own example, "error (Function Invocation Error)".」
 	answered := `{"version":"1.0","error":{"code":"INVALID_FUNCTION_CALL","message":"Malformed callRendererFunction payload.","functionCallId":"delete_file_call_9"}}`
 	received := here.ReceiveA2UI("the renderer", answered)
 
