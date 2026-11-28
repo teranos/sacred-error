@@ -222,6 +222,88 @@ void whatIsWrittenIsWhatIsRead()
     escaped.release();
 }
 
+/// What CodeRabbit found: each is a way the D half could say what is not so.
+void whatTheReaderRefusesAndKeeps()
+{
+    // A member that is there twice, a number JSON does not have, a place that is not finite.
+    static immutable string[] notOne = [
+        `{"id":"x","severity":"warn","context":{"surface":"s"},"context":{"surface":"s","region":"r"},"title":"t","why":"","at":"1"}`,
+        `{"id":"x","severity":"warn","context":{"surface":"s","surface":"z"},"title":"t","why":"","at":"1"}`,
+        `{"id":"x","severity":"warn","context":{"surface":"s","anchor":{"x":01,"y":2}},"title":"t","why":"","at":"1"}`,
+        `{"id":"x","severity":"warn","context":{"surface":"s","anchor":{"x":1e400,"y":2}},"title":"t","why":"","at":"1"}`,
+        `{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1","more":01}`,
+    ];
+    foreach (answered; notOne)
+    {
+        auto received = here.receive("peer", answered);
+        assert(eq(received.title, "peer did not answer with an Error"), answered);
+        assert(eq(received.raw, answered));
+        received.release();
+    }
+
+    // An Error whose text is not UTF-8 is not passed on as broken text.
+    static immutable char[] broken = `{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t` ~ "\xff" ~ `","why":"","at":"1"}`;
+    auto notText = here.receive("peer", broken);
+    assert(eq(notText.title, "peer did not answer with an Error"));
+    assert(holds(notText.raw, "not UTF-8, as base64: "));
+    notText.release();
+
+    // A long number that is a number is read.
+    auto longOne = here.receive("peer",
+            `{"id":"x","severity":"warn","context":{"surface":"s","anchor":{"x":1.000000000000000000000000000000000000000000000000000000000000000,"y":1e+2}},"title":"t","why":"","at":"1"}`);
+    assert(longOne.made && eq(longOne.id, "x") && longOne.context.anchor.x == 1 && longOne.context.anchor.y == 100);
+    longOne.release();
+
+    // An empty path is the whole document, and crosses.
+    auto rooted = here.receive("peer",
+            `{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","path":"","at":"1"}`);
+    assert(rooted.path !is null && rooted.path.length == 0);
+    auto crossed = rooted.json();
+    assert(holds(crossed, `"path":""`), "the empty path was dropped");
+    free(crossed.ptr);
+    rooted.release();
+
+    // An empty hop is a hop.
+    auto came = here.receive("peer", `{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1"}`);
+    auto passed = pass(came, "");
+    assert(passed.trace.length == 1 && passed.trace[0].length == 0);
+    came.release();
+    passed.release();
+
+    // A long name does not push the count off the id.
+    static immutable char[300] longName = 'n';
+    auto wordy = Origin(longName[], null);
+    What what;
+    what.severity = Severity.warn;
+    what.context.surface = "s";
+    what.title = "t";
+    auto first = wordy.make(what);
+    auto second = wordy.make(what);
+    assert(!eq(first.id, second.id), "two Errors have one id");
+    first.release();
+    second.release();
+
+    // A place that is not finite is not a place, in a make or after it.
+    What nowhere = what;
+    nowhere.context.placed = true;
+    nowhere.context.anchor = Anchor(double.infinity, 1);
+    nowhere.requiresReload = true;
+    auto refused = here.make(nowhere);
+    assert(refused.severity == Severity.panic && eq(refused.why, "its anchor is not a finite place"));
+    assert(!refused.context.placed);
+    assert(holds(refused.raw, `"requires_reload":true`) && holds(refused.raw, `"anchor"`), "what was given is not kept whole");
+    auto text = refused.json();
+    // The snapshot in raw is text and says inf; the Error's own context carries no such place.
+    assert(holds(text, `"context":{"surface":"s"}`), "what was written is not JSON");
+    free(text.ptr);
+    refused.release();
+    auto made = here.make(what);
+    auto unplaced = anchored(made, Anchor(double.nan, 1));
+    assert(!unplaced.context.placed);
+    made.release();
+    unplaced.release();
+}
+
 extern (C) int main()
 {
     whatIsReceivedIsWhatIsPassedOn();
@@ -233,6 +315,7 @@ extern (C) int main()
     theCursorIsAddedOnceAndNeverMoved();
     aCodeIsAReasonAndItsDomain();
     whatIsWrittenIsWhatIsRead();
-    printf("9 passed\n");
+    whatTheReaderRefusesAndKeeps();
+    printf("10 passed\n");
     return 0;
 }

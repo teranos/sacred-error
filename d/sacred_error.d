@@ -179,15 +179,28 @@ struct Origin
         const(char)[] at = atBuf[0 .. atLen > atBuf.length ? atBuf.length : atLen];
         immutable n = atomicOp!"+="(count, 1);
 
-        char[192] idBuf = void;
-        int idLen = at.length
-            ? snprintf(idBuf.ptr, idBuf.length, "%.*s-%.*s-%llu", cast(int) name.length, name.ptr,
-                    cast(int) at.length, at.ptr, n) : snprintf(idBuf.ptr, idBuf.length, "%.*s-%llu",
-                    cast(int) name.length, name.ptr, n);
-        if (idLen < 0)
-            idLen = 0;
-        if (idLen >= idBuf.length)
-            idLen = cast(int) idBuf.length - 1;
+        // 「[Fable 5.2] Sized for the whole of it: a long name does not push the count off the end.」
+        char[24] nBuf = void;
+        int nLen = snprintf(nBuf.ptr, nBuf.length, "%llu", n);
+        if (nLen < 0 || nLen >= nBuf.length)
+            nLen = 0;
+        immutable idLen = name.length + (at.length ? at.length + 1 : 0) + 1 + nLen;
+        auto idBuf = cast(char*) malloc(idLen + 1);
+        if (idBuf is null)
+            return SacredError.init;
+        scope (exit)
+            free(idBuf);
+        size_t k;
+        memcpy(idBuf, name.ptr, name.length);
+        k = name.length;
+        if (at.length)
+        {
+            idBuf[k++] = '-';
+            memcpy(idBuf + k, at.ptr, at.length);
+            k += at.length;
+        }
+        idBuf[k++] = '-';
+        memcpy(idBuf + k, nBuf.ptr, nLen);
 
         char[512] whereBuf = void;
         const(char)[] location = what.location;
@@ -235,6 +248,8 @@ struct Origin
                 parts.raw = given[0 .. count.n];
             }
             parts.code = Code.init;
+            if (!finite(parts.context.anchor.x) || !finite(parts.context.anchor.y))
+                parts.context.placed = false;
             parts.why = missing;
             parts.title = "an Error was made that is not one";
             parts.severity = Severity.panic;
@@ -252,11 +267,13 @@ struct Origin
     SacredError receive(const(char)[] asked, const(char)[] answered, string file = __FILE__, size_t line = __LINE__)
     {
         const(char)[] why;
-        auto received = read(answered, why);
+        bool here;
+        auto received = read(answered, why, here);
         if (received.made)
             return received;
 
-        enum tail = " did not answer with an Error";
+        // 「[Fable 5.2] What failed on this side is not said of the layer that was asked.」
+        const(char)[] tail = here ? "'s answer was not read here" : " did not answer with an Error";
         auto title = cast(char*) malloc(asked.length + tail.length + 1);
         char* kept = null;
         scope (exit)
@@ -302,7 +319,7 @@ SacredError pass(ref const SacredError e, const(char)[] hop)
 {
     if (!e.made)
         return SacredError.init;
-    return own(e.p, hop);
+    return own(e.p, hop, true);
 }
 
 /// 「[Fable 5.2] The Error as it came, placed at the cursor, when it carries no cursor」
@@ -312,7 +329,8 @@ SacredError anchored(ref const SacredError e, Anchor at)
     if (!e.made)
         return SacredError.init;
     Parts parts = cast(Parts) e.p;
-    if (!parts.context.placed)
+    // 「[Fable 5.2] A place that is not finite is not a place, and none is put in its stead.」
+    if (!parts.context.placed && finite(at.x) && finite(at.y))
     {
         parts.context.placed = true;
         parts.context.anchor = at;
@@ -354,13 +372,17 @@ const(char)[] unmade(ref const Parts p)
         return "it has no title";
     if ((p.code.domain.length != 0) != (p.code.reason.length != 0))
         return p.code.domain.length == 0 ? "its code names no domain" : "its code has no reason";
+    if (p.context.placed && !(finite(p.context.anchor.x) && finite(p.context.anchor.y)))
+        return "its anchor is not a finite place";
     return null;
 }
 
+bool finite(double d) => d == d && d - d == 0;
+
 /// An Error owning a copy of every part, with `hop` after its trace when given.
-SacredError own(ref const Parts from, const(char)[] hop)
+SacredError own(ref const Parts from, const(char)[] hop, bool append = false)
 {
-    immutable lines = from.trace.length + (hop.length ? 1 : 0);
+    immutable lines = from.trace.length + (append ? 1 : 0);
     size_t bytes = from.id.length + from.context.surface.length + from.context.region.length + from.title.length
         + from.why.length + from.code.domain.length + from.code.reason.length + from.path.length
         + from.raw.length + from.at.length + from.source.length + from.ffiCall.length
@@ -395,7 +417,8 @@ SacredError own(ref const Parts from, const(char)[] hop)
     e.p.why = keep(from.why);
     e.p.code.domain = keep(from.code.domain);
     e.p.code.reason = keep(from.code.reason);
-    e.p.path = keep(from.path);
+    // 「[Fable 5.2] An empty path is a path: the JSON pointer to the whole document.」
+    e.p.path = from.path is null ? null : from.path.length ? keep(from.path) : base[used .. used];
     e.p.raw = keep(from.raw);
     e.p.at = keep(from.at);
     e.p.source = keep(from.source);
@@ -409,7 +432,7 @@ SacredError own(ref const Parts from, const(char)[] hop)
         auto trace = (cast(const(char)[]*) base)[0 .. lines];
         foreach (i, line; from.trace)
             trace[i] = keep(line);
-        if (hop.length)
+        if (append)
             trace[lines - 1] = keep(hop);
         e.p.trace = trace;
     }
@@ -513,7 +536,7 @@ struct Writer
             str(p.code.reason);
             put('}');
         }
-        field("path", p.path);
+        field("path", p.path, p.path !is null);
         if (p.trace.length)
         {
             text(`,"trace":[`);
@@ -548,12 +571,22 @@ struct Writer
         field("why", given.why, true);
         field("code.domain", given.code.domain);
         field("code.reason", given.code.reason);
-        field("path", given.path);
+        field("path", given.path, given.path !is null);
         field("raw", given.raw);
         field("ffi_call", given.ffiCall);
         field("location", given.location);
         field("js_stack", given.jsStack);
         field("raw_stderr", given.rawStderr);
+        if (given.context.placed)
+        {
+            text(`,"anchor":{"x":`);
+            number(given.context.anchor.x);
+            text(`,"y":`);
+            number(given.context.anchor.y);
+            put('}');
+        }
+        if (given.requiresReload)
+            text(`,"requires_reload":true`);
         put('}');
     }
 }
@@ -569,8 +602,14 @@ bool same(const(char)[] a, const(char)[] b)
 }
 
 /// Reads the shape strictly. An Error that is not `made` came with `why` saying why not.
-SacredError read(const(char)[] text, out const(char)[] why)
+SacredError read(const(char)[] text, out const(char)[] why, out bool here)
 {
+    // 「[Fable 5.2] Bytes that are not UTF-8 are no JSON, whatever they sit inside.」
+    if (!validUtf8(text))
+    {
+        why = "it is not UTF-8";
+        return SacredError.init;
+    }
     // Unescaped text is never longer than its JSON, and a trace line takes at least `"",`.
     immutable lines = text.length / 3 + 1;
     immutable table = lines * (const(char)[]).sizeof;
@@ -578,6 +617,7 @@ SacredError read(const(char)[] text, out const(char)[] why)
     if (scratch is null)
     {
         why = "no memory to read it";
+        here = true;
         return SacredError.init;
     }
     scope (exit)
@@ -595,7 +635,13 @@ SacredError read(const(char)[] text, out const(char)[] why)
         why = missing;
         return SacredError.init;
     }
-    return own(parts, null);
+    auto held = own(parts, null);
+    if (!held.made)
+    {
+        why = "no memory to hold it";
+        here = true;
+    }
+    return held;
 }
 
 struct Reader
@@ -771,25 +817,52 @@ struct Reader
         return true;
     }
 
+    /// A number by JSON's grammar, however long, and finite.
     bool number(out double d)
     {
         ws();
-        char[64] digits = void;
-        size_t n;
-        while (i < t.length && n < digits.length - 1)
+        immutable start = i;
+        size_t j = i;
+        bool digits()
         {
-            immutable c = t[i];
-            if (!((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E'))
-                break;
-            digits[n++] = c;
-            i++;
+            immutable from = j;
+            while (j < t.length && t[j] >= '0' && t[j] <= '9')
+                j++;
+            return j > from;
         }
-        if (n == 0)
+
+        if (j < t.length && t[j] == '-')
+            j++;
+        if (j < t.length && t[j] == '0')
+            j++;
+        else if (!digits())
             return false;
-        digits[n] = 0;
-        char* end;
-        d = strtod(digits.ptr, &end);
-        return end == digits.ptr + n;
+        if (j < t.length && t[j] == '.')
+        {
+            j++;
+            if (!digits())
+                return false;
+        }
+        if (j < t.length && (t[j] == 'e' || t[j] == 'E'))
+        {
+            j++;
+            if (j < t.length && (t[j] == '+' || t[j] == '-'))
+                j++;
+            if (!digits())
+                return false;
+        }
+        immutable len = j - start;
+        char[64] small = void;
+        char* z = len < small.length ? small.ptr : cast(char*) malloc(len + 1);
+        if (z is null)
+            return fail("no memory to read a number");
+        memcpy(z, t.ptr + start, len);
+        z[len] = 0;
+        d = strtod(z, null);
+        if (z !is small.ptr)
+            free(z);
+        i = j;
+        return true;
     }
 
     /// Any JSON value, read past.
@@ -865,8 +938,23 @@ struct Reader
     bool error(ref Parts p)
     {
         uint seen;
+        bool once(uint bit)
+        {
+            if (seen & bit)
+                return fail("a member is there twice");
+            seen |= bit;
+            return true;
+        }
+
         bool one(const(char)[] name)
         {
+            static immutable known = [
+                "id", "severity", "context", "title", "why", "at", "code", "path", "raw", "source", "ffi_call",
+                "location", "js_stack", "raw_stderr", "requires_reload", "trace"
+            ];
+            foreach (k, word; known)
+                if (same(name, word) && !once(1u << k))
+                    return false;
             if (same(name, "id"))
             {
                 seen |= 1;
@@ -960,8 +1048,17 @@ struct Reader
 
     bool context(ref Context c)
     {
+        uint seen;
         bool one(const(char)[] name)
         {
+            static immutable known = ["surface", "region", "anchor"];
+            foreach (k, word; known)
+                if (same(name, word))
+                {
+                    if (seen & (1u << k))
+                        return fail("a member of context is there twice");
+                    seen |= 1u << k;
+                }
             if (same(name, "surface"))
                 return str(c.surface) ? true : fail("context.surface is not a string");
             if (same(name, "region"))
@@ -974,9 +1071,9 @@ struct Reader
                 bool xy(const(char)[] axis)
                 {
                     if (same(axis, "x"))
-                        return (x = number(c.anchor.x)) != false;
+                        return !x && (x = number(c.anchor.x) && finite(c.anchor.x)) != false;
                     if (same(axis, "y"))
-                        return (y = number(c.anchor.y)) != false;
+                        return !y && (y = number(c.anchor.y) && finite(c.anchor.y)) != false;
                     return skip();
                 }
 
@@ -995,12 +1092,23 @@ struct Reader
     {
         if (word("null"))
             return true;
+        bool domain, reason;
         bool one(const(char)[] name)
         {
             if (same(name, "domain"))
+            {
+                if (domain)
+                    return fail("a member of code is there twice");
+                domain = true;
                 return str(c.domain) ? true : fail("code.domain is not a string");
+            }
             if (same(name, "reason"))
+            {
+                if (reason)
+                    return fail("a member of code is there twice");
+                reason = true;
                 return str(c.reason) ? true : fail("code.reason is not a string");
+            }
             return skip();
         }
 
