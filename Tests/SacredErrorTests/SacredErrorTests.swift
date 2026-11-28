@@ -82,3 +82,62 @@ final class WhatItRefuses: XCTestCase {
         XCTAssertThrowsError(try decoded("null"))
     }
 }
+
+// "make it so the system cannot lie"
+final class WhatALayerDoesWithAnError: XCTestCase {
+    private let here = Origin("here")
+
+    func testWhatIsReceivedIsWhatIsPassedOn() throws {
+        let received = here.receive("build_preset_decks", Data(fromRust.utf8))
+        XCTAssertEqual(received, try decoded(fromRust))
+    }
+
+    func testAnAnswerThatIsNoErrorIsThisLayersFinding() {
+        for answered in [
+            #"{"id":"x","severity":"mild","context":{"surface":"s"},"title":"t","why":"","at":"1"}"#,
+            #"{"id":"ERR-1","error":"a runtime line opens only a plugin's route","timestamp":1}"#,
+            #"{"id":"x"}"#,
+            #"{"id":"","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1"}"#,
+            "<html><title>502: Bad gateway</title></html>",
+            "",
+        ] {
+            let received = here.receive("the node /api/phones", Data(answered.utf8))
+            XCTAssertEqual(received.title, "the node /api/phones did not answer with an Error")
+            XCTAssertEqual(received.raw, answered, "the answer was not kept whole")
+            XCTAssertEqual(received.source, "here", "the finding is not this layer's")
+            XCTAssertEqual(received.severity, .error)
+            XCTAssertFalse(received.why.isEmpty)
+        }
+    }
+
+    func testAnAnswerThatIsNotTextIsKeptWhole() {
+        let received = here.receive("peer", Data([0xff, 0xfe, 0x78]))
+        XCTAssertEqual(received.raw, "not UTF-8, as base64: //54")
+    }
+
+    func testWhatIsMadeSaysWhoWhenAndWhere() {
+        let what = What(severity: .warn, context: Context(surface: "island"), title: "the press was not sent", why: "the node did not answer")
+        let first = here.make(what)
+        let second = here.make(what)
+        XCTAssertEqual(first.source, "here")
+        XCTAssertNotEqual(first.id, second.id)
+        XCTAssertFalse(first.at.isEmpty)
+        XCTAssertTrue(first.location?.contains("SacredErrorTests.swift") ?? false)
+        XCTAssertTrue(first.trace.isEmpty)
+    }
+
+    func testAWhatThatSaysNothingIsItselfTheError() {
+        let made = here.make(What(severity: .warn, context: Context(surface: ""), title: "", why: "the store is gone"))
+        XCTAssertEqual(made.severity, .panic)
+        XCTAssertEqual(made.title, "an Error was made that is not one")
+        XCTAssertTrue(made.raw?.contains("the store is gone") ?? false, "what was given is not kept")
+    }
+
+    // "each step in the thread should only say their thing, nothing more"
+    func testAHopAddsOnlyItsOwnLine() throws {
+        let received = try decoded(fromRust)
+        var want = received
+        want.trace = ["build_preset_decks", "the app asked the node"]
+        XCTAssertEqual(received.pass("the app asked the node"), want)
+    }
+}

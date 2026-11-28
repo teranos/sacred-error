@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { decode, key, NotAnError, pass } from "./error"
+import { anchored, decode, from, key, NotAnError, pass, SacredError } from "./error"
 
 /* The same JSON `lib.rs`'s round-trip test asserts against, byte for byte.
    If Rust changes what it writes, this is what fails. */
@@ -18,6 +18,8 @@ const fromRust = {
   at: "1234us",
 }
 
+const here = from("here")
+
 describe("what Rust writes, this reads", () => {
   test("every field arrives", () => {
     const e = decode(fromRust)
@@ -30,6 +32,11 @@ describe("what Rust writes, this reads", () => {
     expect(e.why).toBe("preset[2].cards is empty")
     expect(e.trace).toEqual(["build_preset_decks"])
     expect(e.at).toBe("1234us")
+  })
+
+  test("what is received is what is passed on", () => {
+    const received = here.receive("build_preset_decks", JSON.stringify(fromRust))
+    expect(JSON.parse(JSON.stringify(received))).toEqual(fromRust)
   })
 
   test("the omitted fields stay omitted rather than becoming empty", () => {
@@ -46,6 +53,7 @@ describe("what Rust writes, this reads", () => {
     expect(e.trace).toBeUndefined()
     expect(e.raw).toBeUndefined()
     expect(e.requires_reload).toBe(false)
+    expect(JSON.parse(JSON.stringify(e))).toEqual({ id: "x", severity: "info", context: { surface: "test" }, title: "t", why: "w", at: "0us" })
   })
 
   test("identity is the id, so one failure is one element", () => {
@@ -73,12 +81,100 @@ describe("what it refuses", () => {
   test("null is not an error", () => {
     expect(() => decode(null)).toThrow(NotAnError)
   })
+
+  // "make it so the system cannot lie"
+  test("an Error is not constructed by hand", () => {
+    const construct = SacredError as unknown as new (made: symbol, w: unknown) => SacredError
+    expect(() => new construct(Symbol("made by sacred-error"), fromRust)).toThrow(NotAnError)
+  })
+})
+
+// "make it so the system cannot lie"
+describe("an answer that is no Error is this layer's finding", () => {
+  const answers: Record<string, unknown> = {
+    "a severity outside the set": '{"id":"x","severity":"mild","context":{"surface":"s"},"title":"t","why":"","at":"1"}',
+    "another shape": '{"id":"ERR-1","error":"a runtime line opens only a plugin\'s route","timestamp":1}',
+    "an id and nothing else": '{"id":"x"}',
+    "an empty id": '{"id":"","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1"}',
+    "a page": "<html><title>502: Bad gateway</title></html>",
+    nothing: "",
+  }
+  for (const [name, answered] of Object.entries(answers)) {
+    test(name, () => {
+      const received = here.receive("laye /api/collected/release", answered)
+      expect(received.title).toBe("laye /api/collected/release did not answer with an Error")
+      expect(received.raw).toBe(answered as string)
+      expect(received.source).toBe("here")
+      expect(received.severity).toBe("error")
+      expect(received.why).not.toBe("")
+    })
+  }
+
+  test("an object that is not the shape is kept whole", () => {
+    const received = here.receive("mycelia", { error: "no such session" })
+    expect(received.raw).toBe('{"error":"no such session"}')
+  })
+})
+
+describe("what a layer makes", () => {
+  test("says who, when and where", () => {
+    const first = here.make({ severity: "warn", context: { surface: "approve" }, title: "the press was not sent", why: "mycelia's socket is gone" })
+    const second = here.make({ severity: "warn", context: { surface: "approve" }, title: "the press was not sent", why: "" })
+    expect(first.source).toBe("here")
+    expect(first.id).not.toBe(second.id)
+    expect(first.at).not.toBe("")
+    expect(first.location).toContain("error.test.ts")
+    expect(first.trace).toBeUndefined()
+  })
+
+  test("a What that says nothing is itself the error", () => {
+    const made = here.make({ severity: "warn", context: { surface: "" }, title: "", why: "the store is gone" })
+    expect(made.severity).toBe("panic")
+    expect(made.title).toBe("an Error was made that is not one")
+    expect(made.raw).toContain("the store is gone")
+  })
 })
 
 // "each step in the thread should only say their thing, nothing more"
 test("a hop adds only its own line", () => {
   const received = decode({ id: "err-1", severity: "warn", context: { surface: "reach" }, title: "the line was refused", why: "it is ROOT's", trace: ["kapteyn refused it"], at: "2026-11-28T12:00:00Z" })
   const passed = pass(received, "q carried it to kapteyn")
-  expect(passed).toEqual({ ...received, trace: ["kapteyn refused it", "q carried it to kapteyn"] })
+  expect(passed.toJSON()).toEqual({ ...received.toJSON(), trace: ["kapteyn refused it", "q carried it to kapteyn"] })
   expect(received.trace).toEqual(["kapteyn refused it"])
+})
+
+test("the cursor is added where there was none, and never moved", () => {
+  const placed = anchored(here.make({ severity: "error", context: { surface: "painter" }, title: "the partition was not written", why: "" }), { x: 40, y: 60 })
+  expect(placed.context.anchor).toEqual({ x: 40, y: 60 })
+  expect(anchored(placed, { x: 1, y: 1 }).context.anchor).toEqual({ x: 40, y: 60 })
+})
+
+// "make it so the system cannot lie"
+describe("nothing outside changes an Error after it is made", () => {
+  test("the array it was decoded from", () => {
+    const trace = ["kapteyn refused it"]
+    const e = decode({ ...fromRust, trace })
+    trace.push("added afterwards")
+    expect(e.trace).toEqual(["kapteyn refused it"])
+  })
+
+  test("the array it was written out as", () => {
+    const e = decode(fromRust)
+    e.toJSON().trace?.push("added afterwards")
+    expect(e.trace).toEqual(["build_preset_decks"])
+  })
+
+  test("the cursor its maker still holds", () => {
+    const anchor = { x: 40, y: 60 }
+    const e = here.make({ severity: "error", context: { surface: "painter", anchor }, title: "the partition was not written", why: "" })
+    anchor.x = 999
+    expect(e.context.anchor).toEqual({ x: 40, y: 60 })
+  })
+})
+
+test("an answer JSON cannot write is still received, as this layer's finding", () => {
+  const cycle: Record<string, unknown> = {}
+  cycle.self = cycle
+  expect(here.receive("mycelia", cycle).title).toBe("mycelia did not answer with an Error")
+  expect(here.receive("mycelia", { n: 1n }).title).toBe("mycelia did not answer with an Error")
 })

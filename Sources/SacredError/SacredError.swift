@@ -37,23 +37,28 @@ public struct Context: Codable, Equatable, Sendable {
 
 /// One failure, whole. It is an `Error` in Swift's sense too, so it is what
 /// is thrown: what crosses a boundary is this value, never its words.
+///
+/// "make it so the system cannot lie"
+/// 「[Fable 5.2] Its fields are read and never written outside this package: one is」
+/// 「[Fable 5.2] made by an `Origin` where something broke, received from the layer that」
+/// 「[Fable 5.2] was asked, or passed on with a hop's line.」
 public struct SacredError: Error, Codable, Equatable, Sendable {
-    public var id: String
-    public var severity: Severity
-    public var context: Context
-    public var title: String
-    public var why: String
-    public var trace: [String]
-    public var raw: String?
-    public var at: String
-    public var source: String?
-    public var ffiCall: String?
-    public var location: String?
-    public var jsStack: String?
-    public var rawStderr: String?
-    public var requiresReload: Bool
+    public internal(set) var id: String
+    public internal(set) var severity: Severity
+    public internal(set) var context: Context
+    public internal(set) var title: String
+    public internal(set) var why: String
+    public internal(set) var trace: [String]
+    public internal(set) var raw: String?
+    public internal(set) var at: String
+    public internal(set) var source: String?
+    public internal(set) var ffiCall: String?
+    public internal(set) var location: String?
+    public internal(set) var jsStack: String?
+    public internal(set) var rawStderr: String?
+    public internal(set) var requiresReload: Bool
 
-    public init(
+    init(
         id: String, severity: Severity, context: Context, title: String, why: String,
         trace: [String] = [], raw: String? = nil, at: String, source: String? = nil,
         ffiCall: String? = nil, location: String? = nil, jsStack: String? = nil,
@@ -100,6 +105,34 @@ public struct SacredError: Error, Codable, Equatable, Sendable {
         jsStack = try c.decodeIfPresent(String.self, forKey: .jsStack)
         rawStderr = try c.decodeIfPresent(String.self, forKey: .rawStderr)
         requiresReload = try c.decodeIfPresent(Bool.self, forKey: .requiresReload) ?? false
+        if let missing = unmade {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: missing))
+        }
+    }
+
+    /// 「[Fable 5.2] Why this is no Error, or nil when it is one.」
+    var unmade: String? {
+        if id.isEmpty { return "it has no id" }
+        if context.surface.isEmpty { return "it does not say where it happened" }
+        if title.isEmpty { return "it has no title" }
+        return nil
+    }
+
+    // "each step in the thread should only say their thing, nothing more"
+    /// 「[Fable 5.2] The error as it came, with `hop` added to its trace. Nothing else changes.」
+    public func pass(_ hop: String) -> SacredError {
+        var passed = self
+        passed.trace.append(hop)
+        return passed
+    }
+
+    /// 「[Fable 5.2] The error as it came, placed where the touch was, when it carries」
+    /// 「[Fable 5.2] no place yet: what only the surface that took the touch knows.」
+    public func anchored(_ at: Anchor) -> SacredError {
+        guard context.anchor == nil else { return self }
+        var placed = self
+        placed.context.anchor = at
+        return placed
     }
 
     // What lib.rs omits, this omits: an empty trace, an absent field, a false reload.

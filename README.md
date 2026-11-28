@@ -1,6 +1,6 @@
 # sacred-error
 
-One typed failure, in four languages, with one renderer.
+「[Fable 5.2] One typed failure, in five languages, with one renderer.」
 
 `src/lib.rs` is a Rust crate, `src/error.ts` a TypeScript module,
 「[Opus 5.5] `src/Error.elm` an Elm package, `Sources/SacredError` a Swift package, and」
@@ -50,10 +50,11 @@ Elm:
 Here: the shape, the decoder, the render path, the stylesheet the render
 carries with it.
 
-Not here: the buffer. Each consumer keeps its own, with its own id prefix —
-`err-rust`, `err-roam`, `err-csa` — because a thread-local cannot be
-parameterised at runtime and the clock differs per binary. That leaves each
-consumer's error module at roughly fifty lines over these types.
+"make it so the system cannot lie"
+
+「[Fable 5.2] And how a layer comes to hold an Error at all: make, receive and pass, in Go, Rust, TypeScript and Swift ([`ERROR.md`](ERROR.md), "What a layer does with an Error"). An Error's fields are closed, so these are the only ways.」
+
+「[Fable 5.2] Not here: the buffer. Each consumer keeps its own.」
 
 「[Opus 5.5] Also here, for Go: how code holds a failure on its way up, not only what it」
 「[Opus 5.5] emits at the edge.」

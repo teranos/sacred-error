@@ -68,6 +68,6 @@ describe("Spike dismisses it and looks for the wreckage", () => {
   })
 
   test("a severity nobody defined never reaches the element", () => {
-    expect(() => decode({ ...failure, severity: "critical" })).toThrow()
+    expect(() => decode({ ...failure.toJSON(), severity: "critical" })).toThrow()
   })
 })

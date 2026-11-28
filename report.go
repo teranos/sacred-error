@@ -88,22 +88,23 @@ func newReporter(now func() time.Time, perDay int, send func(*sentry.Event)) *re
 // 「[Opus 5.5] Shown reports the Error a person was shown, as they saw it. cause is the」
 // 「[Opus 5.5] failure under it, whose stack says where in the code it came from. Once for」
 // 「[Opus 5.5] its id, and while today's budget holds. It says whether the report left.」
-func Shown(seen *Error, cause error) bool {
+func Shown(shown Error, cause error) bool {
 	reportingMu.Lock()
 	r := current
 	reportingMu.Unlock()
-	if r == nil || seen == nil {
+	if r == nil {
 		return false
 	}
 	// 「[Opus 5.5] The Error says what it is: info and warn are things a person was told,」
 	// 「[Opus 5.5] error and panic are what went bad for them. Only those are reported.」
-	if seen.Severity != Err && seen.Severity != Panic {
+	if shown.w.Severity != Err && shown.w.Severity != Panic {
 		return false
 	}
-	return r.shown(seen, cause)
+	return r.shown(shown, cause)
 }
 
-func (r *reporter) shown(seen *Error, cause error) bool {
+func (r *reporter) shown(shown Error, cause error) bool {
+	seen := shown.w
 	r.mu.Lock()
 	if day := r.now().UTC().Format(time.DateOnly); day != r.day {
 		r.day, r.sent, r.withheld, r.ids = day, 0, 0, map[string]bool{}
