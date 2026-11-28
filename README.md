@@ -3,9 +3,9 @@
 One typed failure, in four languages, with one renderer.
 
 `src/lib.rs` is a Rust crate, `src/error.ts` a TypeScript module,
-`src/Error.elm` an Elm package, and `Sources/SacredError` a Swift package.
-They are the same value: what serde writes, the other three read, down to
-the spelling of a severity. The tests on each
+`src/Error.elm` an Elm package, `Sources/SacredError` a Swift package, and
+`error.go` a Go package. They are the same value: what serde writes, the
+others read, down to the spelling of a severity. The tests on each
 side are the whole of the contract, and an unknown severity fails the decode
 everywhere rather than defaulting to something survivable.
 
@@ -33,6 +33,12 @@ Swift, in `Package.swift` or an XcodeGen `packages:` entry:
 
     .package(url: "https://github.com/teranos/sacred-error", revision: "...")
 
+Go:
+
+    go get github.com/teranos/sacred-error
+
+    import errors "github.com/teranos/sacred-error"
+
 Elm:
 
     "dependencies": {
@@ -49,17 +55,20 @@ Not here: the buffer. Each consumer keeps its own, with its own id prefix —
 parameterised at runtime and the clock differs per binary. That leaves each
 consumer's error module at roughly fifty lines over these types.
 
-Also not here: how a language carries failure internally. In Go that is
-[`teranos/errors`](https://github.com/teranos/errors), which wraps
-cockroachdb/errors for stacks and sentinels. That is how code holds a failure
-on its way up; this is what it emits at the edge. They compose.
+Also here, for Go: how code holds a failure on its way up, not only what it
+emits at the edge.
+
+"but i want sacred-error to be the one"
+
+`carry.go` builds and wraps over cockroachdb/errors, for stacks, details and
+sentinels. It replaces [`teranos/errors`](https://github.com/teranos/errors).
 
 ## Building
 
     nix develop
 
-「[Opus 5.5] Then `cargo test`, `bun test`, and `elm make --docs=docs.json`. `swift test`」
-「[Opus 5.5] runs with Xcode's Swift, outside the nix shell. All four run in CI」
-「[Opus 5.5] (`.github/workflows/agree.yml`). The last is」
+「[Opus 5.5] Then `cargo test`, `bun test`, `go test ./...` and `elm make --docs=docs.json`.」
+「[Opus 5.5] `swift test` runs with Xcode's Swift, outside the nix shell. All five run in CI」
+「[Opus 5.5] (`.github/workflows/agree.yml`). `elm make` is」
 Elm's own package validator and it is stricter than the compiler: every
 exposed value needs documentation, and the module needs to list all of them.
