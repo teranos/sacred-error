@@ -1,6 +1,6 @@
 /**
- * The Sacred Error, in TypeScript: the same value `lib.rs`, `error.go` and
- * the Swift package read and write, and the tests beside it pin the contract.
+ * 「[Fable 5.2] The Sacred Error, in TypeScript: the same value `lib.rs`, `error.go` and」
+ * 「[Fable 5.2] the Swift package read and write, and the tests beside it pin the contract.」
  */
 
 // "sacred-error should be the main owner of what we see as an error, the way an end user would experience it."
@@ -130,7 +130,7 @@ function anchor(from: unknown): Anchor | undefined {
 /**
  * Read one off the wire. An unknown severity throws rather than defaulting —
  * a failure that arrives mislabelled is worse than one that arrives loudly
- * broken, and every half refuses the same way.
+ * 「[Fable 5.2] broken, and every half refuses the same way.」
  */
 export function decode(payload: unknown): SacredError {
   if (typeof payload !== "object" || payload === null) {
