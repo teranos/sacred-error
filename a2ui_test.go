@@ -16,7 +16,7 @@ func TestAnErrorIsWrittenAsA2UIsError(t *testing.T) {
 		Context:  Context{Surface: "user_profile_card"},
 		Title:    "Expected stringOrPath, got integer",
 		Code:     Code{Domain: A2UIDomain, Reason: "VALIDATION_FAILED"},
-		Path:     "/components/0/text",
+		Path:     At("/components/0/text"),
 	})
 	said, err := made.AsA2UI()
 	require.NoError(t, err)
@@ -88,14 +88,16 @@ func TestSeverityInA2UIsSpelling(t *testing.T) {
 
 // 「[Fable 5.2] The two fields cross with the rest, and an Error without them still reads.」
 func TestCodeAndPathCross(t *testing.T) {
-	made := here.Make(What{Severity: Warn, Context: Context{Surface: "reach:grant"}, Title: "the line was refused", Code: Code{Domain: "qntx", Reason: "not_allowed"}, Path: "/path"})
+	made := here.Make(What{Severity: Warn, Context: Context{Surface: "reach:grant"}, Title: "the line was refused", Code: Code{Domain: "qntx", Reason: "not_allowed"}, Path: At("/path")})
 	crossed, err := json.Marshal(made)
 	require.NoError(t, err)
 	received := here.Receive("peer", string(crossed))
 	code, coded := received.Code()
 	require.True(t, coded)
 	assert.Equal(t, Code{Domain: "qntx", Reason: "not_allowed"}, code)
-	assert.Equal(t, "/path", received.Path())
+	path, pathed := received.Path()
+	require.True(t, pathed)
+	assert.Equal(t, "/path", path)
 	_, coded = here.Receive("peer", `{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1"}`).Code()
 	assert.False(t, coded)
 	// 「[Fable 5.2] A code that is a bare string, or half a code, is not the shape.」

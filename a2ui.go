@@ -17,11 +17,11 @@ const A2UIDomain = "a2ui.org"
 // 「[Fable 5.2] A2UIError is the payload under A2UI's top-level `error` key. SurfaceID」
 // 「[Fable 5.2] and FunctionCallID are mutually exclusive there, and so they are here.」
 type A2UIError struct {
-	Code           string `json:"code"`
-	Message        string `json:"message"`
-	SurfaceID      string `json:"surfaceId,omitempty"`
-	FunctionCallID string `json:"functionCallId,omitempty"`
-	Path           string `json:"path,omitempty"`
+	Code           string  `json:"code"`
+	Message        string  `json:"message"`
+	SurfaceID      string  `json:"surfaceId,omitempty"`
+	FunctionCallID string  `json:"functionCallId,omitempty"`
+	Path           *string `json:"path,omitempty"`
 }
 
 // 「[Fable 5.2] AsA2UI is e as A2UI's `error`: its code, its title as the message, where」
@@ -31,7 +31,7 @@ func (e Error) AsA2UI() (A2UIError, error) {
 	if e.w.Code == nil {
 		return A2UIError{}, Newf("%q has no code, and A2UI's error requires one", e.w.Title)
 	}
-	said := A2UIError{Code: e.w.Code.Reason, Message: e.w.Title, Path: e.w.Path}
+	said := A2UIError{Code: e.w.Code.Reason, Message: e.w.Title, Path: copied(e.w.Path)}
 	if e.w.FFICall != "" {
 		said.FunctionCallID = e.w.FFICall
 	} else {
