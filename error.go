@@ -1,5 +1,5 @@
-// Package sacred is the one typed value an error crosses every layer as, and
-// how a Go caller builds and carries it on the way there.
+// 「[Opus 5.5] Package sacred is the one typed value an error crosses every layer as, and」
+// 「[Opus 5.5] how a Go caller builds and carries it on the way there.」
 package sacred
 
 // "ERRORS ARE SACRED, WE NEVER DROP, SUPRESS, TRUNCATE, OR ADD LIES TO THEM"
@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// Severity is a closed set. A label outside it fails to decode, which is the
-// axiom enforced: an unknown severity is a contract violation, not Info.
+// 「[Opus 5.5] Severity is a closed set. A label outside it fails to decode, which is the」
+// 「[Opus 5.5] axiom enforced: an unknown severity is a contract violation, not Info.」
 type Severity string
 
 const (
@@ -20,7 +20,7 @@ const (
 	Panic Severity = "panic"
 )
 
-// UnmarshalJSON refuses a label outside the set.
+// 「[Opus 5.5] UnmarshalJSON refuses a label outside the set.」
 func (s *Severity) UnmarshalJSON(b []byte) error {
 	var label string
 	if err := json.Unmarshal(b, &label); err != nil {
@@ -34,21 +34,21 @@ func (s *Severity) UnmarshalJSON(b []byte) error {
 	return Newf("severity %q is not one of info, warn, error, panic", label)
 }
 
-// Anchor is where on a surface the failure was triggered, in pixels.
+// 「[Opus 5.5] Anchor is where on a surface the failure was triggered, in pixels.」
 type Anchor struct {
 	X float64 `json:"x"`
 	Y float64 `json:"y"`
 }
 
-// Context is where the failure happened.
+// 「[Opus 5.5] Context is where the failure happened.」
 type Context struct {
 	Surface string  `json:"surface"`
 	Region  string  `json:"region,omitempty"`
 	Anchor  *Anchor `json:"anchor,omitempty"`
 }
 
-// Error is the value, src/lib.rs field for field. Every field is what the
-// writer put there; none is derived, shortened, or filled in on the way.
+// 「[Opus 5.5] Error is the value, src/lib.rs field for field. Every field is what the」
+// 「[Opus 5.5] writer put there; none is derived, shortened, or filled in on the way.」
 type Error struct {
 	ID             string   `json:"id"`
 	Severity       Severity `json:"severity"`
@@ -66,8 +66,8 @@ type Error struct {
 	RequiresReload bool     `json:"requires_reload,omitempty"`
 }
 
-// Error renders the value for a reader. The title is this side's finding;
-// the why is the library's words, kept apart and named.
+// 「[Opus 5.5] Error renders the value for a reader. The title is this side's finding;」
+// 「[Opus 5.5] the why is the library's words, kept apart and named.」
 func (e *Error) Error() string {
 	var b strings.Builder
 	b.WriteString(e.Title)
@@ -87,9 +87,9 @@ func (e *Error) Error() string {
 	return b.String()
 }
 
-// Unshaped is what crossed when it was not the shape: a panic message, a
-// static string, or a writer that has not been taught the shape yet. The text
-// is kept whole; nothing is dropped for having arrived in the wrong form.
+// 「[Opus 5.5] Unshaped is what crossed when it was not the shape: a panic message, a」
+// 「[Opus 5.5] static string, or a writer that has not been taught the shape yet. The text」
+// 「[Opus 5.5] is kept whole; nothing is dropped for having arrived in the wrong form.」
 type Unshaped struct {
 	Raw     string
 	Decode  error
@@ -103,8 +103,8 @@ func (u *Unshaped) Error() string {
 	return u.Raw
 }
 
-// Decode reads what crossed. The shape decodes into an *Error; anything else
-// comes back as an *Unshaped carrying the text and why it did not decode.
+// 「[Opus 5.5] Decode reads what crossed. The shape decodes into an *Error; anything else」
+// 「[Opus 5.5] comes back as an *Unshaped carrying the text and why it did not decode.」
 func Decode(text string) error {
 	trimmed := strings.TrimSpace(text)
 	if !strings.HasPrefix(trimmed, "{") {
