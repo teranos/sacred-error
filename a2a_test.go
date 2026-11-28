@@ -41,7 +41,7 @@ func TestAnErrorWithNoCodeIsNotWrittenAsA2A(t *testing.T) {
 // 「[Fable 5.2] An A2A error with no Error inside: what it says is the other agent's, and」
 // 「[Fable 5.2] what A2A does not carry is said to be this layer's.」
 func TestAnA2AErrorIsReceived(t *testing.T) {
-	// The reason and domain as a2a-go writes them (errordetails, ErrorInfo).
+	// 「[Fable 5.2] The reason and domain as a2a-go writes them (errordetails, ErrorInfo).」
 	answered := `{"message":"task not found","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"a2a-protocol.org","reason":"TASK_NOT_FOUND"}]}`
 	received := here.ReceiveA2A("the agent at kapteyn", answered)
 
