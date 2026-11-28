@@ -3,6 +3,7 @@
 ///     ldc2 -betterC -i -Id d/sacred_error_test.d -of=sacred_error_test && ./sacred_error_test
 module sacred_error_test;
 
+import core.stdc.locale : LC_ALL, setlocale;
 import core.stdc.stdio : printf;
 import core.stdc.stdlib : free;
 import sacred_error;
@@ -299,9 +300,35 @@ void whatTheReaderRefusesAndKeeps()
     refused.release();
     auto made = here.make(what);
     auto unplaced = anchored(made, Anchor(double.nan, 1));
+    assert(unplaced.made && eq(unplaced.id, made.id), "the Error was let go of with its place");
     assert(!unplaced.context.placed);
     made.release();
     unplaced.release();
+}
+
+/// A number is JSON's number whatever the host's locale says a decimal point is.
+void aNumberIsReadAndWrittenInNoLocale()
+{
+    // A locale with a decimal comma, where this host has one.
+    static immutable(char)*[3] commas = ["de_DE.UTF-8", "nl_NL.UTF-8", "fr_FR.UTF-8"];
+    bool set;
+    foreach (name; commas)
+        if (setlocale(LC_ALL, name) !is null)
+        {
+            set = true;
+            break;
+        }
+    auto received = here.receive("peer",
+            `{"id":"x","severity":"warn","context":{"surface":"s","anchor":{"x":1.5,"y":-0.25}},"title":"t","why":"","at":"1"}`);
+    assert(received.made && eq(received.id, "x"));
+    assert(received.context.anchor.x == 1.5 && received.context.anchor.y == -0.25, "a number was read by the host's locale");
+    auto crossed = received.json();
+    assert(holds(crossed, `"anchor":{"x":1.5,"y":-0.25}`), "a number was written by the host's locale");
+    free(crossed.ptr);
+    received.release();
+    setlocale(LC_ALL, "C");
+    if (!set)
+        printf("no locale with a decimal comma on this host: read and written in C only\n");
 }
 
 extern (C) int main()
@@ -316,6 +343,7 @@ extern (C) int main()
     aCodeIsAReasonAndItsDomain();
     whatIsWrittenIsWhatIsRead();
     whatTheReaderRefusesAndKeeps();
-    printf("10 passed\n");
+    aNumberIsReadAndWrittenInNoLocale();
+    printf("11 passed\n");
     return 0;
 }

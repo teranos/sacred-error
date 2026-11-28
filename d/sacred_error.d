@@ -16,6 +16,7 @@ import core.atomic : atomicOp;
 import core.stdc.stdio : snprintf;
 import core.stdc.stdlib : free, malloc, strtod;
 import core.stdc.string : memcpy;
+import core.sys.posix.locale : LC_ALL_MASK, freelocale, locale_t, newlocale, uselocale;
 
 @nogc nothrow:
 
@@ -139,7 +140,7 @@ struct SacredError
             return 0;
         auto w = Writer(into);
         w.error(p);
-        return w.n;
+        return w.broken ? 0 : w.n;
     }
 
     /// The Error as it crosses, in text the caller frees with `core.stdc.stdlib.free`.
@@ -298,12 +299,12 @@ struct Origin
         {
             immutable need = notText.length + (answered.length + 2) / 3 * 4;
             kept = cast(char*) malloc(need + 1);
-            if (kept !is null)
-            {
-                memcpy(kept, notText.ptr, notText.length);
-                base64(answered, kept[notText.length .. need]);
-                what.raw = kept[0 .. need];
-            }
+            // 「[Fable 5.2] With no memory to keep it as base64, nothing is made: the bytes are not written as text.」
+            if (kept is null)
+                return SacredError.init;
+            memcpy(kept, notText.ptr, notText.length);
+            base64(answered, kept[notText.length .. need]);
+            what.raw = kept[0 .. need];
         }
         return make(what, file, line);
     }
@@ -379,6 +380,32 @@ const(char)[] unmade(ref const Parts p)
 
 bool finite(double d) => d == d && d - d == 0;
 
+/// 「[Fable 5.2] The C locale for this thread, for as long as a number is read or written.」
+struct InC
+{
+    locale_t c;
+    locale_t was;
+
+@nogc nothrow:
+
+    static InC enter()
+    {
+        InC held;
+        held.c = newlocale(LC_ALL_MASK, "C", null);
+        if (held.c !is null)
+            held.was = uselocale(held.c);
+        return held;
+    }
+
+    void leave()
+    {
+        if (c is null)
+            return;
+        uselocale(was);
+        freelocale(c);
+    }
+}
+
 /// An Error owning a copy of every part, with `hop` after its trace when given.
 SacredError own(ref const Parts from, const(char)[] hop, bool append = false)
 {
@@ -444,6 +471,8 @@ struct Writer
 {
     char[] into;
     size_t n;
+    /// A number did not come out as JSON's number: what was written is not to be used.
+    bool broken;
 
 @nogc nothrow:
 
@@ -501,12 +530,20 @@ struct Writer
 
     void number(double d)
     {
+        // 「[Fable 5.2] In the C locale, whatever the host's: its decimal point is JSON's.」
         char[40] buf = void;
+        auto c = InC.enter();
         int len = snprintf(buf.ptr, buf.length, "%.17g", d);
-        if (len > 0 && len < buf.length)
-            text(buf[0 .. len]);
-        else
-            put('0');
+        c.leave();
+        if (len <= 0 || len >= buf.length)
+        {
+            broken = true;
+            return;
+        }
+        foreach (ch; buf[0 .. len])
+            if (!((ch >= '0' && ch <= '9') || ch == '-' || ch == '+' || ch == '.' || ch == 'e' || ch == 'E'))
+                broken = true;
+        text(buf[0 .. len]);
     }
 
     void error(ref const Parts p)
@@ -628,6 +665,7 @@ SacredError read(const(char)[] text, out const(char)[] why, out bool here)
     if (!r.error(parts))
     {
         why = r.why is null ? "it is not the shape" : r.why;
+        here = r.local;
         return SacredError.init;
     }
     if (auto missing = unmade(parts))
@@ -652,6 +690,8 @@ struct Reader
     char* buf;
     size_t used;
     const(char)[][] lines;
+    /// What failed was this side's, not what was read.
+    bool local;
 
 @nogc nothrow:
 
@@ -855,12 +895,25 @@ struct Reader
         char[64] small = void;
         char* z = len < small.length ? small.ptr : cast(char*) malloc(len + 1);
         if (z is null)
+        {
+            local = true;
             return fail("no memory to read a number");
+        }
         memcpy(z, t.ptr + start, len);
         z[len] = 0;
-        d = strtod(z, null);
+        // 「[Fable 5.2] In the C locale, whatever the host's, and the whole of it.」
+        char* end;
+        auto c = InC.enter();
+        d = strtod(z, &end);
+        c.leave();
+        immutable whole = end is z + len;
         if (z !is small.ptr)
             free(z);
+        if (!whole)
+        {
+            local = true;
+            return fail("a number was not read whole here");
+        }
         i = j;
         return true;
     }
