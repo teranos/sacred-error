@@ -23,7 +23,7 @@ func TestTheShapeCrossesWhole(t *testing.T) {
 	assert.Equal(t, "duckdb", received.Source())
 	assert.Equal(t, "duckdb_tokens_put", received.FFICall())
 	assert.Equal(t, "HTTP Error: Bad Request (HTTP code 400)", received.Why())
-	assert.Equal(t, "failed to write an access token object s3://bucket/x.json (duckdb said: HTTP Error: Bad Request (HTTP code 400)) via duckdb_tokens_put", received.Error())
+	assert.Equal(t, "failed to write an access token object s3://bucket/x.json (duckdb said: HTTP Error: Bad Request (HTTP code 400)) via duckdb_tokens_put raw: Write { .. }", received.Error())
 
 	again, err := json.Marshal(received)
 	require.NoError(t, err)
@@ -49,6 +49,7 @@ func TestAnAnswerThatIsNoErrorIsThisLayersFinding(t *testing.T) {
 			assert.Equal(t, "here", received.Source(), "the finding is not this layer's")
 			assert.Equal(t, Err, received.Severity())
 			assert.NotEmpty(t, received.Why())
+			assert.Contains(t, received.Error(), answered, "the answer is not in what is read")
 		})
 	}
 }

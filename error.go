@@ -117,6 +117,12 @@ func (e Error) Error() string {
 		b.WriteString(" via ")
 		b.WriteString(e.w.FFICall)
 	}
+	// 「[Fable 5.2] The payload is part of what is read: a line of text that left it out」
+	// 「[Fable 5.2] would be the Error with what was answered dropped.」
+	if e.w.Raw != "" {
+		b.WriteString(" raw: ")
+		b.WriteString(e.w.Raw)
+	}
 	return b.String()
 }
 
