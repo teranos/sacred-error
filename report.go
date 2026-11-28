@@ -95,6 +95,11 @@ func Shown(seen *Error, cause error) bool {
 	if r == nil || seen == nil {
 		return false
 	}
+	// 「[Opus 5.5] The Error says what it is: info and warn are things a person was told,」
+	// 「[Opus 5.5] error and panic are what went bad for them. Only those are reported.」
+	if seen.Severity != Err && seen.Severity != Panic {
+		return false
+	}
 	return r.shown(seen, cause)
 }
 

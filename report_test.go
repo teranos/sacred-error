@@ -58,6 +58,8 @@ func TestOnlyWhatWasShownLeavesAndOnceByItsId(t *testing.T) {
 		Why:      "the store is gone",
 		Trace:    []string{"pressed save", "PUT /api/pulse/schedules/9"},
 	}
+	assert.False(t, Shown(&Error{ID: "w1", Severity: Warn, Title: "the namespace is disabled"}, nil), "a warn a person was told is not what went bad")
+	assert.False(t, Shown(&Error{ID: "i1", Severity: Info, Title: "the key is already held"}, nil), "an info is no error")
 	assert.True(t, Shown(seen, New("the store is gone")))
 	assert.False(t, Shown(seen, New("the store is gone")), "the same failure shown twice is one report")
 	events := transport.Events()
