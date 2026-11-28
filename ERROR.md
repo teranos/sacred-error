@@ -10,7 +10,7 @@ own contract for how it crosses a boundary.
 Errors are sacred. Never collapsed, dropped, swallowed or suppressed. They
 land in front of the user, contextually, at the point of interaction.
 
-## What a layer does with an Error
+## 「[Fable 5.2] What a layer does with an Error」
 
 "sacred-error should be the main owner of what we see as an error, the way an end user would experience it."
 
@@ -52,11 +52,11 @@ land in front of the user, contextually, at the point of interaction.
 
 ## What the axiom requires
 
-1. **One type.** `src/lib.rs`, `error.go`, `src/error.ts` and
-   `Sources/SacredError` in this repository are the same value, and the tests
-   on each side are what keep them agreeing. An unknown severity fails the
-   decode rather than defaulting, and so does an absent or empty id, surface
-   or title.
+1. 「[Fable 5.2] **One type.** `src/lib.rs`, `error.go`, `src/error.ts` and」
+   「[Fable 5.2] `Sources/SacredError` in this repository are the same value, and the tests」
+   「[Fable 5.2] on each side are what keep them agreeing. An unknown severity fails the」
+   「[Fable 5.2] decode rather than defaulting, and so does an absent or empty id, surface」
+   「[Fable 5.2] or title.」
 2. **One render path.** `Error.view` is canonical. The log uses it, inline
    surfaces use it, the panic banner uses it. A new component that wants to
    show a failure imports it rather than rolling a div.
@@ -104,8 +104,8 @@ trace dimmed to `#aaa` and indented one level so the eye can skip it.
 1. `error:` the one-line title.
 2. `why:` the cause chain. For a decode failure, the path plus expected
    versus got. For an FFI failure, which call and which argument.
-3. `trace:` the chain leading up to it, drained at the moment of emission,
-   and after it one line for each hop it was passed through, in order.
+3. 「[Fable 5.2] `trace:` the chain leading up to it, drained at the moment of emission,」
+   「[Fable 5.2] and after it one line for each hop it was passed through, in order.」
 4. `dismiss [esc]`, small, bottom right.
 
 **Dismissal** is a state transition, not a destroy. The same DOM element
