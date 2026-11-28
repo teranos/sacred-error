@@ -48,6 +48,10 @@ public struct SacredError: Error, Codable, Equatable, Sendable {
     public internal(set) var context: Context
     public internal(set) var title: String
     public internal(set) var why: String
+    /// 「[Fable 5.2] What a program reads of it: A2UI's `code`.」
+    public internal(set) var code: String?
+    /// 「[Fable 5.2] The JSON pointer to what failed: A2UI's `path`.」
+    public internal(set) var path: String?
     public internal(set) var trace: [String]
     public internal(set) var raw: String?
     public internal(set) var at: String
@@ -62,8 +66,10 @@ public struct SacredError: Error, Codable, Equatable, Sendable {
         id: String, severity: Severity, context: Context, title: String, why: String,
         trace: [String] = [], raw: String? = nil, at: String, source: String? = nil,
         ffiCall: String? = nil, location: String? = nil, jsStack: String? = nil,
-        rawStderr: String? = nil, requiresReload: Bool = false
+        rawStderr: String? = nil, requiresReload: Bool = false, code: String? = nil, path: String? = nil
     ) {
+        self.code = code
+        self.path = path
         self.id = id
         self.severity = severity
         self.context = context
@@ -82,7 +88,7 @@ public struct SacredError: Error, Codable, Equatable, Sendable {
 
     // The wire's own spelling, which is serde's: snake_case, as lib.rs writes it.
     enum CodingKeys: String, CodingKey {
-        case id, severity, context, title, why, trace, raw, at, source, location
+        case id, severity, context, title, why, code, path, trace, raw, at, source, location
         case ffiCall = "ffi_call"
         case jsStack = "js_stack"
         case rawStderr = "raw_stderr"
@@ -96,6 +102,8 @@ public struct SacredError: Error, Codable, Equatable, Sendable {
         context = try c.decode(Context.self, forKey: .context)
         title = try c.decode(String.self, forKey: .title)
         why = try c.decode(String.self, forKey: .why)
+        code = try c.decodeIfPresent(String.self, forKey: .code)
+        path = try c.decodeIfPresent(String.self, forKey: .path)
         trace = try c.decodeIfPresent([String].self, forKey: .trace) ?? []
         raw = try c.decodeIfPresent(String.self, forKey: .raw)
         at = try c.decode(String.self, forKey: .at)
@@ -143,6 +151,8 @@ public struct SacredError: Error, Codable, Equatable, Sendable {
         try c.encode(context, forKey: .context)
         try c.encode(title, forKey: .title)
         try c.encode(why, forKey: .why)
+        try c.encodeIfPresent(code, forKey: .code)
+        try c.encodeIfPresent(path, forKey: .path)
         if !trace.isEmpty { try c.encode(trace, forKey: .trace) }
         try c.encodeIfPresent(raw, forKey: .raw)
         try c.encode(at, forKey: .at)

@@ -141,3 +141,79 @@ final class WhatALayerDoesWithAnError: XCTestCase {
         XCTAssertEqual(received.pass("the app asked the node"), want)
     }
 }
+
+// "sacred needs to cohere with A2UI idea of presenting an error to the user"
+final class AnErrorAndA2UIsError: XCTestCase {
+    private let here = Origin("here")
+
+    func testAnErrorIsWrittenAsA2UIsError() throws {
+        let made = here.make(
+            What(
+                severity: .error, context: Context(surface: "user_profile_card"),
+                title: "Expected stringOrPath, got integer", why: "", code: "VALIDATION_FAILED", path: "/components/0/text"))
+        // The spec's own example, "Standard validation error format".
+        XCTAssertEqual(
+            try made.asA2UI(),
+            A2UIError(
+                code: "VALIDATION_FAILED", message: "Expected stringOrPath, got integer", surfaceId: "user_profile_card",
+                path: "/components/0/text"))
+    }
+
+    func testAnErrorWithNoCodeIsNotWrittenAsA2UI() {
+        let made = here.make(What(severity: .error, context: Context(surface: "s"), title: "the store is gone", why: ""))
+        XCTAssertThrowsError(try made.asA2UI()) { XCTAssertEqual($0 as? HasNoCode, HasNoCode(title: "the store is gone")) }
+    }
+
+    func testAnA2UIErrorIsReceived() throws {
+        // The spec's own example, "error (Function Invocation Error)".
+        let answered =
+            #"{"version":"1.0","error":{"code":"INVALID_FUNCTION_CALL","message":"Malformed callRendererFunction payload.","functionCallId":"delete_file_call_9"}}"#
+        let received = here.receiveA2UI("the renderer", Data(answered.utf8))
+        XCTAssertEqual(received.code, "INVALID_FUNCTION_CALL")
+        XCTAssertEqual(received.title, "Malformed callRendererFunction payload.")
+        XCTAssertEqual(received.ffiCall, "delete_file_call_9")
+        XCTAssertEqual(received.why, "the renderer said so as an A2UI error")
+        XCTAssertEqual(received.raw, answered)
+        XCTAssertEqual(received.source, "here")
+        XCTAssertEqual(
+            try received.asA2UI(),
+            A2UIError(
+                code: "INVALID_FUNCTION_CALL", message: "Malformed callRendererFunction payload.",
+                functionCallId: "delete_file_call_9"))
+    }
+
+    func testWhatIsNoA2UIErrorIsThisLayersFinding() {
+        for answered in [
+            #"{"version":"1.0","action":{}}"#,
+            #"{"error":{"message":"m"}}"#,
+            #"{"error":{"code":"VALIDATION_FAILED","message":""}}"#,
+            #"{"error":{"code":"c","message":"m","surfaceId":"s","functionCallId":"f"}}"#,
+            "<html>",
+            #"{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1"}"#,
+        ] {
+            let received = here.receiveA2UI("the renderer", Data(answered.utf8))
+            XCTAssertEqual(received.title, "the renderer did not answer with an A2UI error")
+            XCTAssertEqual(received.raw, answered)
+            XCTAssertFalse(received.why.isEmpty)
+        }
+    }
+
+    func testSeverityInA2UIsSpelling() {
+        XCTAssertEqual(Severity.warn.a2ui, "warning")
+        XCTAssertEqual(Severity.panic.a2ui, "error")
+        for label in ["error", "warning", "info"] {
+            XCTAssertEqual(Severity(a2ui: label)?.a2ui, label)
+        }
+        XCTAssertNil(Severity(a2ui: "warn"))
+    }
+
+    func testCodeAndPathCrossWithTheRest() throws {
+        let made = here.make(
+            What(
+                severity: .warn, context: Context(surface: "reach:grant"), title: "the line was refused", why: "",
+                code: "not_allowed", path: "/path"))
+        let received = here.receive("peer", try JSONEncoder().encode(made))
+        XCTAssertEqual(received.code, "not_allowed")
+        XCTAssertEqual(received.path, "/path")
+    }
+}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { anchored, decode, from, key, NotAnError, pass, SacredError } from "./error"
+import { a2uiSeverity, anchored, asA2UI, decode, from, fromA2UISeverity, key, NotAnError, pass, SacredError } from "./error"
 
 /* The same JSON `lib.rs`'s round-trip test asserts against, byte for byte.
    If Rust changes what it writes, this is what fails. */
@@ -177,4 +177,61 @@ test("an answer JSON cannot write is still received, as this layer's finding", (
   cycle.self = cycle
   expect(here.receive("mycelia", cycle).title).toBe("mycelia did not answer with an Error")
   expect(here.receive("mycelia", { n: 1n }).title).toBe("mycelia did not answer with an Error")
+})
+
+// "sacred needs to cohere with A2UI idea of presenting an error to the user"
+describe("an Error and A2UI's error", () => {
+  test("an Error is written as A2UI's error", () => {
+    const made = here.make({ severity: "error", context: { surface: "user_profile_card" }, title: "Expected stringOrPath, got integer", why: "", code: "VALIDATION_FAILED", path: "/components/0/text" })
+    // The spec's own example, "Standard validation error format".
+    expect({ error: asA2UI(made) }).toEqual({ error: { code: "VALIDATION_FAILED", surfaceId: "user_profile_card", path: "/components/0/text", message: "Expected stringOrPath, got integer" } })
+  })
+
+  test("an Error with no code is not written as A2UI", () => {
+    expect(() => asA2UI(here.make({ severity: "error", context: { surface: "s" }, title: "the store is gone", why: "" }))).toThrow("the store is gone")
+  })
+
+  test("an A2UI error is received", () => {
+    // The spec's own example, "error (Function Invocation Error)".
+    const answered = '{"version":"1.0","error":{"code":"INVALID_FUNCTION_CALL","message":"Malformed callRendererFunction payload.","functionCallId":"delete_file_call_9"}}'
+    const received = here.receiveA2UI("the renderer", answered)
+    expect(received.code).toBe("INVALID_FUNCTION_CALL")
+    expect(received.title).toBe("Malformed callRendererFunction payload.")
+    expect(received.ffi_call).toBe("delete_file_call_9")
+    expect(received.why).toBe("the renderer said so as an A2UI error")
+    expect(received.raw).toBe(answered)
+    expect(received.source).toBe("here")
+    expect(asA2UI(received)).toEqual({ code: "INVALID_FUNCTION_CALL", message: "Malformed callRendererFunction payload.", functionCallId: "delete_file_call_9" })
+  })
+
+  const notOne: Record<string, string> = {
+    "no error": '{"version":"1.0","action":{}}',
+    "no code": '{"error":{"message":"m"}}',
+    "no message": '{"error":{"code":"VALIDATION_FAILED"}}',
+    "both ids": '{"error":{"code":"c","message":"m","surfaceId":"s","functionCallId":"f"}}',
+    "not JSON": "<html>",
+    "a sacred one": '{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1"}',
+  }
+  for (const [name, answered] of Object.entries(notOne)) {
+    test(`what is no A2UI error is this layer's finding: ${name}`, () => {
+      const received = here.receiveA2UI("the renderer", answered)
+      expect(received.title).toBe("the renderer did not answer with an A2UI error")
+      expect(received.raw).toBe(answered)
+      expect(received.why).not.toBe("")
+    })
+  }
+
+  test("severity in A2UI's spelling", () => {
+    expect(a2uiSeverity("warn")).toBe("warning")
+    expect(a2uiSeverity("panic")).toBe("error")
+    for (const label of ["error", "warning", "info"]) expect(a2uiSeverity(fromA2UISeverity(label)!)).toBe(label)
+    expect(fromA2UISeverity("warn")).toBeUndefined()
+  })
+
+  test("code and path cross with the rest", () => {
+    const made = here.make({ severity: "warn", context: { surface: "reach:grant" }, title: "the line was refused", why: "", code: "not_allowed", path: "/path" })
+    const received = here.receive("peer", JSON.stringify(made))
+    expect(received.code).toBe("not_allowed")
+    expect(received.path).toBe("/path")
+  })
 })

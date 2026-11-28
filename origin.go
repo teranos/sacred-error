@@ -41,6 +41,10 @@ type What struct {
 	Title string
 	// 「[Fable 5.2] Why is what was said of it: the cause's own words.」
 	Why string
+	// 「[Fable 5.2] Code is what a program reads of it: A2UI's `code`.」
+	Code string
+	// 「[Fable 5.2] Path is the JSON pointer to what failed: A2UI's `path`.」
+	Path string
 	// 「[Fable 5.2] Raw is the payload that failed, whole.」
 	Raw     string
 	FFICall string
@@ -76,6 +80,8 @@ func (o *Origin) make(what What, location string) Error {
 		Context:        what.Context,
 		Title:          what.Title,
 		Why:            what.Why,
+		Code:           what.Code,
+		Path:           what.Path,
 		Raw:            what.Raw,
 		At:             at.Format(time.RFC3339Nano),
 		Source:         o.name,

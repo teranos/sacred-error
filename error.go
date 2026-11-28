@@ -72,6 +72,8 @@ type wire struct {
 	Context        Context  `json:"context"`
 	Title          string   `json:"title"`
 	Why            string   `json:"why"`
+	Code           string   `json:"code,omitempty"`
+	Path           string   `json:"path,omitempty"`
 	Trace          []string `json:"trace,omitempty"`
 	Raw            string   `json:"raw,omitempty"`
 	At             string   `json:"at"`
@@ -88,6 +90,8 @@ func (e Error) ID() string           { return e.w.ID }
 func (e Error) Severity() Severity   { return e.w.Severity }
 func (e Error) Title() string        { return e.w.Title }
 func (e Error) Why() string          { return e.w.Why }
+func (e Error) Code() string         { return e.w.Code }
+func (e Error) Path() string         { return e.w.Path }
 func (e Error) Trace() []string      { return append([]string(nil), e.w.Trace...) }
 func (e Error) Raw() string          { return e.w.Raw }
 func (e Error) At() string           { return e.w.At }

@@ -35,6 +35,39 @@ land in front of the user, contextually, at the point of interaction.
 
 「[Fable 5.2] `src/Error.elm` reads an Error's first eight fields and draws it. It does not make, receive or pass.」
 
+## An Error and A2UI's error
+
+"that A2UI and A2A say real things about the error and it mostly alligns with sacred-error already"
+
+"would rather have that relationship be explicit"
+
+"sacred needs to cohere with A2UI idea of presenting an error to the user"
+
+「[Fable 5.2] The axiom lands an Error in front of the user at the point of interaction. A2UI is how an agent's interface presents things to a user, so an Error is written as A2UI's `error` message and received from one, with nothing reshaped by hand.」
+
+| A2UI v1.0 | sacred-error | |
+| --- | --- | --- |
+| [`error.code`](https://a2ui.org/specification/v1.0-a2ui/#error), required | `code` | the same string |
+| `error.message`, required | `title` | the same string |
+| `error.surfaceId` | `context.surface` | when no function call failed |
+| `error.functionCallId` | `ffi_call` | mutually exclusive with `surfaceId`, as in A2UI |
+| `error.path`, in the [standard validation error format](https://a2ui.org/specification/v1.0-a2ui/#standard-validation-error-format) | `path` | a JSON pointer |
+| `ValidationResult.severity`: `error`, `warning`, `info` | `severity`: `error`, `warn`, `info`, `panic` | `warn` is `warning` there; a `panic` is an `error` there |
+| none | `id`, `at`, `source`, `location`, `why`, `trace`, `raw` | sacred-error says more |
+
+| | written as A2UI's error | received from one |
+| --- | --- | --- |
+| Go | `e.AsA2UI()` | `From(name).ReceiveA2UI(asked, answered)` |
+| Rust | `e.as_a2ui()` | `Origin::receive_a2ui(asked, answered)` |
+| TypeScript | `asA2UI(e)` | `from(name).receiveA2UI(asked, answered)` |
+| Swift | `e.asA2UI()` | `Origin(name).receiveA2UI(asked, answered)` |
+
+「[Fable 5.2] A2UI requires a `code`. An Error made without one is not written as A2UI's error, and is not given a code to make it one.」
+
+「[Fable 5.2] A2UI's error has no id, time or severity. One that is received gets this layer's id and time and the severity `error`; its `why` says it came as an A2UI error, and the message is kept whole as its `raw`.」
+
+「[Fable 5.2] Where the two differ: A2UI leaves showing a failure to the user as "the adapter's choice" ([Failure Propagation & Recovery Rules](https://a2ui.org/specification/v1.0-a2ui/#3-failure-propagation--recovery-rules)). Here it is not a choice.」
+
 ## What the axiom forbids
 
 1. **Silent drops.** No `Err _ -> (model, Cmd.none)`, no `.catch(() => {})`,

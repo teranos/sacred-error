@@ -32,6 +32,10 @@ struct Wire {
     context: Context,
     title: String,
     why: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     trace: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,6 +108,16 @@ impl Error {
     #[must_use]
     pub fn why(&self) -> &str {
         &self.w.why
+    }
+    /// 「[Fable 5.2] What a program reads of it: A2UI's `code`.」
+    #[must_use]
+    pub fn code(&self) -> Option<&str> {
+        self.w.code.as_deref()
+    }
+    /// 「[Fable 5.2] The JSON pointer to what failed: A2UI's `path`.」
+    #[must_use]
+    pub fn path(&self) -> Option<&str> {
+        self.w.path.as_deref()
     }
     #[must_use]
     pub fn trace(&self) -> &[String] {
@@ -182,6 +196,10 @@ pub struct What {
     pub title: String,
     /// 「[Fable 5.2] What was said of it: the cause's own words.」
     pub why: String,
+    /// 「[Fable 5.2] What a program reads of it: A2UI's `code`.」
+    pub code: Option<String>,
+    /// 「[Fable 5.2] The JSON pointer to what failed: A2UI's `path`.」
+    pub path: Option<String>,
     /// 「[Fable 5.2] The payload that failed, whole.」
     pub raw: Option<String>,
     pub ffi_call: Option<String>,
@@ -210,6 +228,8 @@ impl What {
             },
             title: title.into(),
             why: why.into(),
+            code: None,
+            path: None,
             raw: None,
             ffi_call: None,
             location: None,
@@ -252,6 +272,8 @@ impl Origin {
             context: what.context,
             title: what.title,
             why: what.why,
+            code: what.code,
+            path: what.path,
             trace: Vec::new(),
             raw: what.raw,
             at,
@@ -312,6 +334,132 @@ impl Origin {
                 what.raw = Some(answered.to_string());
                 self.make(what)
             }
+        }
+    }
+}
+
+// "that A2UI and A2A say real things about the error and it mostly alligns with sacred-error already"
+// "would rather have that relationship be explicit"
+// "sacred needs to cohere with A2UI idea of presenting an error to the user"
+/// 「[Fable 5.2] The payload under A2UI v1.0's top-level `error` key」
+/// 「[Fable 5.2] (<https://a2ui.org/specification/v1.0-a2ui/#error>). `surface_id` and」
+/// 「[Fable 5.2] `function_call_id` are mutually exclusive there, and so they are here.」
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct A2uiError {
+    pub code: String,
+    pub message: String,
+    #[serde(rename = "surfaceId", default, skip_serializing_if = "Option::is_none")]
+    pub surface_id: Option<String>,
+    #[serde(
+        rename = "functionCallId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub function_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct A2uiMessage {
+    error: Option<A2uiError>,
+}
+
+impl Error {
+    /// 「[Fable 5.2] The Error as A2UI's `error`: its code, its title as the message,」
+    /// 「[Fable 5.2] where it happened as the surface or the call that failed, and its」
+    /// 「[Fable 5.2] path. A2UI requires a code, and an Error made without one is not」
+    /// 「[Fable 5.2] given one here.」
+    ///
+    /// # Errors
+    ///
+    /// When the Error has no code.
+    pub fn as_a2ui(&self) -> Result<A2uiError, String> {
+        let Some(code) = self.w.code.clone() else {
+            return Err(format!(
+                "{:?} has no code, and A2UI's error requires one",
+                self.w.title
+            ));
+        };
+        let call = self.w.ffi_call.clone();
+        Ok(A2uiError {
+            code,
+            message: self.w.title.clone(),
+            surface_id: if call.is_none() {
+                Some(self.w.context.surface.clone())
+            } else {
+                None
+            },
+            function_call_id: call,
+            path: self.w.path.clone(),
+        })
+    }
+}
+
+impl Origin {
+    /// 「[Fable 5.2] The A2UI `error` message `asked` answered with. Its code, message,」
+    /// 「[Fable 5.2] surface, call and path are the renderer's. A2UI's error has no id,」
+    /// 「[Fable 5.2] time or severity, so those are this layer's: the why says it came as」
+    /// 「[Fable 5.2] an A2UI error, and the message is kept whole as the raw. An answer」
+    /// 「[Fable 5.2] that is not an A2UI error is this layer's finding, as with `receive`.」
+    #[track_caller]
+    pub fn receive_a2ui(&self, asked: &str, answered: &str) -> Error {
+        let not_one = match serde_json::from_str::<A2uiMessage>(answered) {
+            Err(e) => e.to_string(),
+            Ok(A2uiMessage { error: None }) => "it has no error".to_string(),
+            Ok(A2uiMessage { error: Some(said) }) => {
+                if said.code.is_empty() {
+                    "its error has no code".to_string()
+                } else if said.message.is_empty() {
+                    "its error has no message".to_string()
+                } else if said.surface_id.is_some() && said.function_call_id.is_some() {
+                    "its error names both a surface and a function call".to_string()
+                } else {
+                    let mut what = What::new(
+                        Severity::Error,
+                        said.surface_id.unwrap_or_else(|| asked.to_string()),
+                        said.message,
+                        format!("{asked} said so as an A2UI error"),
+                    );
+                    what.code = Some(said.code);
+                    what.path = said.path;
+                    what.ffi_call = said.function_call_id;
+                    what.raw = Some(answered.to_string());
+                    return self.make(what);
+                }
+            }
+        };
+        let mut what = What::new(
+            Severity::Error,
+            asked,
+            format!("{asked} did not answer with an A2UI error"),
+            not_one,
+        );
+        what.raw = Some(answered.to_string());
+        self.make(what)
+    }
+}
+
+impl Severity {
+    /// 「[Fable 5.2] As A2UI's `ValidationResult` spells it: error, warning or info.」
+    /// 「[Fable 5.2] A2UI has no panic, and a panic is an error there.」
+    #[must_use]
+    pub fn a2ui(self) -> &'static str {
+        match self {
+            Self::Warn => "warning",
+            Self::Info => "info",
+            Self::Error | Self::Panic => "error",
+        }
+    }
+
+    /// 「[Fable 5.2] Reads A2UI's spelling. A label outside its three is not one.」
+    #[must_use]
+    pub fn from_a2ui(label: &str) -> Option<Self> {
+        match label {
+            "error" => Some(Self::Error),
+            "warning" => Some(Self::Warn),
+            "info" => Some(Self::Info),
+            _ => None,
         }
     }
 }
@@ -535,6 +683,79 @@ mod tests {
         assert_eq!(received.title(), "peer did not answer with an Error");
         assert_eq!(received.raw(), Some("not UTF-8, as base64: //54"));
         assert_eq!(HERE.receive_bytes("peer", b"plain").raw(), Some("plain"));
+    }
+
+    // "sacred needs to cohere with A2UI idea of presenting an error to the user"
+    #[test]
+    fn an_error_is_written_as_a2uis_error() {
+        let mut what = What::new(
+            Severity::Error,
+            "user_profile_card",
+            "Expected stringOrPath, got integer",
+            "",
+        );
+        what.code = Some("VALIDATION_FAILED".into());
+        what.path = Some("/components/0/text".into());
+        let said = HERE.make(what).as_a2ui().unwrap();
+        // The spec's own example, "Standard validation error format".
+        assert_eq!(
+            json!({ "error": said }),
+            json!({"error": {"code": "VALIDATION_FAILED", "surfaceId": "user_profile_card", "path": "/components/0/text", "message": "Expected stringOrPath, got integer"}})
+        );
+    }
+
+    #[test]
+    fn an_error_with_no_code_is_not_written_as_a2ui() {
+        let refused = HERE
+            .make(What::new(Severity::Error, "s", "the store is gone", ""))
+            .as_a2ui();
+        assert!(refused.unwrap_err().contains("the store is gone"));
+    }
+
+    #[test]
+    fn an_a2ui_error_is_received() {
+        // The spec's own example, "error (Function Invocation Error)".
+        let answered = r#"{"version":"1.0","error":{"code":"INVALID_FUNCTION_CALL","message":"Malformed callRendererFunction payload.","functionCallId":"delete_file_call_9"}}"#;
+        let received = HERE.receive_a2ui("the renderer", answered);
+        assert_eq!(received.code(), Some("INVALID_FUNCTION_CALL"));
+        assert_eq!(received.title(), "Malformed callRendererFunction payload.");
+        assert_eq!(received.ffi_call(), Some("delete_file_call_9"));
+        assert_eq!(received.why(), "the renderer said so as an A2UI error");
+        assert_eq!(received.raw(), Some(answered));
+        assert_eq!(received.source(), Some("here"));
+        let back = received.as_a2ui().unwrap();
+        assert_eq!(back.function_call_id.as_deref(), Some("delete_file_call_9"));
+        assert_eq!(back.surface_id, None, "what came is not what goes back");
+    }
+
+    #[test]
+    fn what_is_no_a2ui_error_is_this_layers_finding() {
+        for answered in [
+            r#"{"version":"1.0","action":{}}"#,
+            r#"{"error":{"message":"m"}}"#,
+            r#"{"error":{"code":"VALIDATION_FAILED","message":""}}"#,
+            r#"{"error":{"code":"c","message":"m","surfaceId":"s","functionCallId":"f"}}"#,
+            "<html>",
+            r#"{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1"}"#,
+        ] {
+            let received = HERE.receive_a2ui("the renderer", answered);
+            assert_eq!(
+                received.title(),
+                "the renderer did not answer with an A2UI error"
+            );
+            assert_eq!(received.raw(), Some(answered));
+            assert!(!received.why().is_empty());
+        }
+    }
+
+    #[test]
+    fn severity_in_a2uis_spelling() {
+        assert_eq!(Severity::Warn.a2ui(), "warning");
+        assert_eq!(Severity::Panic.a2ui(), "error");
+        for label in ["error", "warning", "info"] {
+            assert_eq!(Severity::from_a2ui(label).unwrap().a2ui(), label);
+        }
+        assert_eq!(Severity::from_a2ui("warn"), None);
     }
 
     #[test]
