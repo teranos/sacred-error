@@ -377,8 +377,8 @@ export type A2UIError = {
 
 // 「[Fable 5.2] A2UI requires a code, and an Error made without one is not given one here.」
 /**
- * The error as A2UI's `error`: its code, its title as the message, where it
- * happened as the surface or the call that failed, and its path.
+ * 「[Fable 5.2] The error as A2UI's `error`: its code, its title as the message, where it」
+ * 「[Fable 5.2] happened as the surface or the call that failed, and its path.」
  */
 export function asA2UI(error: SacredError): A2UIError {
   if (!error.code) throw new NotAnError(`"${error.title}" has no code, and A2UI's error requires one`)
