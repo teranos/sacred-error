@@ -288,8 +288,8 @@ impl Origin {
     }
 }
 
-/// Severity vocabulary, a closed set of four. An unknown label FAILS
-/// decode in every half (axiom enforcement, no silent fallback).
+/// 「[Fable 5.2] Severity vocabulary, a closed set of four. An unknown label FAILS」
+/// 「[Fable 5.2] decode in every half (axiom enforcement, no silent fallback).」
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
@@ -301,7 +301,7 @@ pub enum Severity {
 
 /// Where the failure happened. `surface` is required; `region` and
 /// `anchor` are optional. `anchor` carries the cursor pixel position
-/// when the failure was click-triggered.
+/// 「[Fable 5.2] when the failure was click-triggered.」
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Context {
     pub surface: String,
@@ -344,7 +344,7 @@ mod tests {
         );
     }
 
-    // The same JSON `error.test.ts` and the Swift tests read, byte for byte.
+    // 「[Fable 5.2] The same JSON `error.test.ts` and the Swift tests read, byte for byte.」
     fn from_rust() -> Value {
         json!({
             "id": "err-test-1",
