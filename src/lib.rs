@@ -375,9 +375,9 @@ impl Error {
     /// 「[Fable 5.2] path. A2UI requires a code, and an Error made without one is not」
     /// 「[Fable 5.2] given one here.」
     ///
-    /// # Errors
+    /// 「[Fable 5.2] # Errors」
     ///
-    /// When the Error has no code.
+    /// 「[Fable 5.2] When the Error has no code.」
     pub fn as_a2ui(&self) -> Result<A2uiError, String> {
         let Some(code) = self.w.code.as_ref().map(|c| c.reason.clone()) else {
             return Err(format!(
@@ -516,9 +516,9 @@ impl Error {
     /// 「[Fable 5.2] detail. A2A names a reason for every error, and an Error made」
     /// 「[Fable 5.2] without a code is not given one.」
     ///
-    /// # Errors
+    /// 「[Fable 5.2] # Errors」
     ///
-    /// When the Error has no code, or does not serialize.
+    /// 「[Fable 5.2] When the Error has no code, or does not serialize.」
     pub fn as_a2a(&self) -> Result<A2aError, String> {
         let Some(code) = self.w.code.as_ref() else {
             return Err(format!(
@@ -842,7 +842,7 @@ mod tests {
         what.code = Some(Code::new(A2UI_DOMAIN, "VALIDATION_FAILED"));
         what.path = Some("/components/0/text".into());
         let said = HERE.make(what).as_a2ui().unwrap();
-        // The spec's own example, "Standard validation error format".
+        // 「[Fable 5.2] The spec's own example, "Standard validation error format".」
         assert_eq!(
             json!({ "error": said }),
             json!({"error": {"code": "VALIDATION_FAILED", "surfaceId": "user_profile_card", "path": "/components/0/text", "message": "Expected stringOrPath, got integer"}})
@@ -859,7 +859,7 @@ mod tests {
 
     #[test]
     fn an_a2ui_error_is_received() {
-        // The spec's own example, "error (Function Invocation Error)".
+        // 「[Fable 5.2] The spec's own example, "error (Function Invocation Error)".」
         let answered = r#"{"version":"1.0","error":{"code":"INVALID_FUNCTION_CALL","message":"Malformed callRendererFunction payload.","functionCallId":"delete_file_call_9"}}"#;
         let received = HERE.receive_a2ui("the renderer", answered);
         assert_eq!(
@@ -939,7 +939,7 @@ mod tests {
 
     #[test]
     fn an_a2a_error_is_received() {
-        // The reason and domain as a2a-go writes them (errordetails, ErrorInfo).
+        // 「[Fable 5.2] The reason and domain as a2a-go writes them (errordetails, ErrorInfo).」
         let answered = r#"{"message":"task not found","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"a2a-protocol.org","reason":"TASK_NOT_FOUND"}]}"#;
         let received = HERE.receive_a2a("the agent at kapteyn", answered);
         assert_eq!(
