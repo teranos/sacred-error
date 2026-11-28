@@ -41,8 +41,9 @@ type What struct {
 	Title string
 	// 「[Fable 5.2] Why is what was said of it: the cause's own words.」
 	Why string
-	// 「[Fable 5.2] Code is what a program reads of it: A2UI's `code`.」
-	Code string
+	// 「[Fable 5.2] Code is what a program reads of it, with whose word it is. The zero」
+	// 「[Fable 5.2] Code is no code.」
+	Code Code
 	// 「[Fable 5.2] Path is the JSON pointer to what failed: A2UI's `path`.」
 	Path string
 	// 「[Fable 5.2] Raw is the payload that failed, whole.」
@@ -80,7 +81,7 @@ func (o *Origin) make(what What, location string) Error {
 		Context:        what.Context,
 		Title:          what.Title,
 		Why:            what.Why,
-		Code:           what.Code,
+		Code:           coded(what.Code),
 		Path:           what.Path,
 		Raw:            what.Raw,
 		At:             at.Format(time.RFC3339Nano),
@@ -145,4 +146,12 @@ func whole(answered string) string {
 		return answered
 	}
 	return NotText + base64.StdEncoding.EncodeToString([]byte(answered))
+}
+
+// 「[Fable 5.2] coded is a copy of the code a What gives, or nil for the zero Code.」
+func coded(code Code) *Code {
+	if code == (Code{}) {
+		return nil
+	}
+	return &code
 }

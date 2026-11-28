@@ -47,7 +47,7 @@ land in front of the user, contextually, at the point of interaction.
 
 | A2UI v1.0 | sacred-error | |
 | --- | --- | --- |
-| [`error.code`](https://a2ui.org/specification/v1.0-a2ui/#error), required | `code` | the same string |
+| [`error.code`](https://a2ui.org/specification/v1.0-a2ui/#error), required | `code.reason` | the same string; received, its `code.domain` is `a2ui.org` |
 | `error.message`, required | `title` | the same string |
 | `error.surfaceId` | `context.surface` | when no function call failed |
 | `error.functionCallId` | `ffi_call` | mutually exclusive with `surfaceId`, as in A2UI |
@@ -67,6 +67,41 @@ land in front of the user, contextually, at the point of interaction.
 「[Fable 5.2] A2UI's error has no id, time or severity. One that is received gets this layer's id and time and the severity `error`; its `why` says it came as an A2UI error, and the message is kept whole as its `raw`.」
 
 「[Fable 5.2] Where the two differ: A2UI leaves showing a failure to the user as "the adapter's choice" ([Failure Propagation & Recovery Rules](https://a2ui.org/specification/v1.0-a2ui/#3-failure-propagation--recovery-rules)). Here it is not a choice.」
+
+## An Error and A2A's error
+
+"that A2UI and A2A say real things about the error and it mostly alligns with sacred-error already"
+
+"would rather have that relationship be explicit"
+
+「[Fable 5.2] A2A is how one agent tells another that it failed ([Error Handling](https://a2a-protocol.org/latest/specification/#332-error-handling)). Its error carries structured details, so an Error crosses A2A whole inside them: what the other agent receives is the Error that was made, trace and all.」
+
+| A2A | sacred-error | |
+| --- | --- | --- |
+| `ErrorInfo.reason`: `TASK_NOT_FOUND`, `INVALID_PARAMS`, `UNAUTHORIZED`, … | `code.reason` | the same string |
+| `ErrorInfo.domain`: `a2a-protocol.org` | `code.domain` | whose word the reason is |
+| the message, "a human-readable description of the error returned to clients" | `title` | the same string |
+| a `Struct` detail, under `sacredError` | the Error, whole | every field, as it was made |
+| none | where, id, time, severity, trace | sacred-error says more; they cross inside the `Struct` detail |
+
+| | written as A2A's error | received from one |
+| --- | --- | --- |
+| Go | `e.AsA2A()` | `From(name).ReceiveA2A(asked, answered)` |
+| Rust | `e.as_a2a()` | `Origin::receive_a2a(asked, answered)` |
+| TypeScript | `asA2A(e)` | `from(name).receiveA2A(asked, answered)` |
+| Swift | `e.asA2A()` | `Origin(name).receiveA2A(asked, answered)` |
+
+「[Fable 5.2] A2A names a reason for every error. An Error made without a `code` is not written as A2A's error, and is not given one.」
+
+「[Fable 5.2] An A2A error with no Error inside has no id, time, place or severity. Received, those are this layer's; its `why` says it came as an A2A error, and it is kept whole as its `raw`.」
+
+「[Fable 5.2] Where the two differ: A2A's SDK names an error it does not recognise `INTERNAL_ERROR`. Here nothing unknown is given a name it did not have.」
+
+## What a code is
+
+"Stringly-typed envelopes. A failure crossing a layer boundary must be the `Error` type, not a free-form string."
+
+「[Fable 5.2] A `code` is what a program reads of an Error, and it is two things: a `reason`, and the `domain` whose vocabulary the reason is a word of. `TASK_NOT_FOUND` is a word of `a2a-protocol.org`, `VALIDATION_FAILED` of `a2ui.org`, and a node's own refusal is a word of that node's. A code that is a bare string, or names no domain, is not the shape.」
 
 ## What the axiom forbids
 

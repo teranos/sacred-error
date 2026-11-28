@@ -4,6 +4,9 @@ import Foundation
 // "would rather have that relationship be explicit"
 // "sacred needs to cohere with A2UI idea of presenting an error to the user"
 
+/// 「[Fable 5.2] Whose word an A2UI error's code is.」
+public let a2uiDomain = "a2ui.org"
+
 /// 「[Fable 5.2] The payload under A2UI v1.0's top-level `error` key」
 /// 「[Fable 5.2] (https://a2ui.org/specification/v1.0-a2ui/#error). `surfaceId` and」
 /// 「[Fable 5.2] `functionCallId` are mutually exclusive there, and so they are here.」
@@ -26,7 +29,8 @@ public struct A2UIError: Codable, Equatable, Sendable {
 /// 「[Fable 5.2] Thrown when an Error made without a code is asked for as A2UI's error.」
 public struct HasNoCode: Error, Equatable, Sendable, CustomStringConvertible {
     public let title: String
-    public var description: String { "\"\(title)\" has no code, and A2UI's error requires one" }
+    public let asked: String
+    public var description: String { "\"\(title)\" has no code, and \(asked)" }
 }
 
 extension SacredError {
@@ -35,9 +39,9 @@ extension SacredError {
     /// 「[Fable 5.2] path. A2UI requires a code, and an Error made without one is not」
     /// 「[Fable 5.2] given one here.」
     public func asA2UI() throws -> A2UIError {
-        guard let code, !code.isEmpty else { throw HasNoCode(title: title) }
+        guard let code else { throw HasNoCode(title: title, asked: "A2UI's error requires one") }
         return A2UIError(
-            code: code, message: title, surfaceId: ffiCall == nil ? context.surface : nil, functionCallId: ffiCall,
+            code: code.reason, message: title, surfaceId: ffiCall == nil ? context.surface : nil, functionCallId: ffiCall,
             path: path)
     }
 }
@@ -91,7 +95,7 @@ extension Origin {
                         What(
                             severity: .error, context: Context(surface: said.surfaceId ?? asked), title: said.message,
                             why: "\(asked) said so as an A2UI error", raw: whole, ffiCall: said.functionCallId,
-                            code: said.code, path: said.path),
+                            code: Code(domain: a2uiDomain, reason: said.code), path: said.path),
                         file: file, line: line)
                 }
             } else {

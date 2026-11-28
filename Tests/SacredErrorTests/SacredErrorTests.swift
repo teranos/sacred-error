@@ -150,7 +150,8 @@ final class AnErrorAndA2UIsError: XCTestCase {
         let made = here.make(
             What(
                 severity: .error, context: Context(surface: "user_profile_card"),
-                title: "Expected stringOrPath, got integer", why: "", code: "VALIDATION_FAILED", path: "/components/0/text"))
+                title: "Expected stringOrPath, got integer", why: "", code: Code(domain: a2uiDomain, reason: "VALIDATION_FAILED"),
+                path: "/components/0/text"))
         // The spec's own example, "Standard validation error format".
         XCTAssertEqual(
             try made.asA2UI(),
@@ -161,7 +162,7 @@ final class AnErrorAndA2UIsError: XCTestCase {
 
     func testAnErrorWithNoCodeIsNotWrittenAsA2UI() {
         let made = here.make(What(severity: .error, context: Context(surface: "s"), title: "the store is gone", why: ""))
-        XCTAssertThrowsError(try made.asA2UI()) { XCTAssertEqual($0 as? HasNoCode, HasNoCode(title: "the store is gone")) }
+        XCTAssertThrowsError(try made.asA2UI()) { XCTAssertEqual(($0 as? HasNoCode)?.title, "the store is gone") }
     }
 
     func testAnA2UIErrorIsReceived() throws {
@@ -169,7 +170,7 @@ final class AnErrorAndA2UIsError: XCTestCase {
         let answered =
             #"{"version":"1.0","error":{"code":"INVALID_FUNCTION_CALL","message":"Malformed callRendererFunction payload.","functionCallId":"delete_file_call_9"}}"#
         let received = here.receiveA2UI("the renderer", Data(answered.utf8))
-        XCTAssertEqual(received.code, "INVALID_FUNCTION_CALL")
+        XCTAssertEqual(received.code, Code(domain: "a2ui.org", reason: "INVALID_FUNCTION_CALL"))
         XCTAssertEqual(received.title, "Malformed callRendererFunction payload.")
         XCTAssertEqual(received.ffiCall, "delete_file_call_9")
         XCTAssertEqual(received.why, "the renderer said so as an A2UI error")
@@ -211,9 +212,70 @@ final class AnErrorAndA2UIsError: XCTestCase {
         let made = here.make(
             What(
                 severity: .warn, context: Context(surface: "reach:grant"), title: "the line was refused", why: "",
-                code: "not_allowed", path: "/path"))
+                code: Code(domain: "qntx", reason: "not_allowed"), path: "/path"))
         let received = here.receive("peer", try JSONEncoder().encode(made))
-        XCTAssertEqual(received.code, "not_allowed")
+        XCTAssertEqual(received.code, Code(domain: "qntx", reason: "not_allowed"))
         XCTAssertEqual(received.path, "/path")
+    }
+}
+
+// "would rather have that relationship be explicit"
+final class AnErrorAndA2AsError: XCTestCase {
+    private let here = Origin("here")
+
+    func testAnErrorCrossesA2AWhole() throws {
+        let made = Origin("kapteyn").make(
+            What(
+                severity: .warn, context: Context(surface: "reach:grant"), title: "the line was refused",
+                why: "the vault is ROOT's in the compiled table", code: Code(domain: "qntx", reason: "not_allowed"),
+                path: "/path")
+        ).pass("q carried it to kapteyn")
+        let said = try made.asA2A()
+        let read = try XCTUnwrap(JSONSerialization.jsonObject(with: said) as? [String: Any])
+        XCTAssertEqual(read["message"] as? String, "the line was refused")
+        let info = try XCTUnwrap((read["details"] as? [[String: Any]])?.first)
+        XCTAssertEqual(info["reason"] as? String, "not_allowed")
+        XCTAssertEqual(info["domain"] as? String, "qntx")
+        XCTAssertEqual(here.receiveA2A("kapteyn", said), made, "what was received is not what was made")
+    }
+
+    func testAnErrorWithNoCodeIsNotWrittenAsA2A() {
+        let made = here.make(What(severity: .error, context: Context(surface: "s"), title: "the store is gone", why: ""))
+        XCTAssertThrowsError(try made.asA2A()) { XCTAssertEqual(($0 as? HasNoCode)?.title, "the store is gone") }
+    }
+
+    func testAnA2AErrorIsReceived() {
+        // The reason and domain as a2a-go writes them (errordetails, ErrorInfo).
+        let answered =
+            #"{"message":"task not found","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"a2a-protocol.org","reason":"TASK_NOT_FOUND"}]}"#
+        let received = here.receiveA2A("the agent at kapteyn", Data(answered.utf8))
+        XCTAssertEqual(received.code, Code(domain: a2aDomain, reason: "TASK_NOT_FOUND"))
+        XCTAssertEqual(received.title, "task not found")
+        XCTAssertEqual(received.why, "the agent at kapteyn said so as an A2A error")
+        XCTAssertEqual(received.raw, answered)
+        XCTAssertEqual(received.source, "here")
+    }
+
+    func testWhatIsNoA2AErrorIsThisLayersFinding() {
+        for answered in [
+            #"{"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"a2a-protocol.org","reason":"TASK_NOT_FOUND"}]}"#,
+            #"{"message":"task not found"}"#,
+            #"{"message":"m","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TASK_NOT_FOUND"}]}"#,
+            #"{"message":"m","details":[{"@type":"type.googleapis.com/google.protobuf.Struct","sacredError":{"id":"x"}}]}"#,
+            "<html>",
+        ] {
+            let received = here.receiveA2A("the agent", Data(answered.utf8))
+            XCTAssertEqual(received.title, "the agent did not answer with an A2A error")
+            XCTAssertEqual(received.raw, answered)
+            XCTAssertFalse(received.why.isEmpty)
+        }
+    }
+
+    func testACodeThatIsHalfACodeIsNotTheShape() {
+        for code in [#""not_allowed""#, #"{"reason":"not_allowed"}"#, #"{"domain":"qntx","reason":""}"#] {
+            let answered =
+                #"{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1","code":"# + code + "}"
+            XCTAssertEqual(here.receive("peer", Data(answered.utf8)).title, "peer did not answer with an Error", code)
+        }
     }
 }

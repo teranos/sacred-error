@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { a2uiSeverity, anchored, asA2UI, decode, from, fromA2UISeverity, key, NotAnError, pass, SacredError } from "./error"
+import { A2A_DOMAIN, A2A_ERROR_INFO, A2UI_DOMAIN, a2uiSeverity, anchored, asA2A, asA2UI, decode, from, fromA2UISeverity, key, NotAnError, pass, SacredError } from "./error"
 
 /* The same JSON `lib.rs`'s round-trip test asserts against, byte for byte.
    If Rust changes what it writes, this is what fails. */
@@ -182,7 +182,7 @@ test("an answer JSON cannot write is still received, as this layer's finding", (
 // "sacred needs to cohere with A2UI idea of presenting an error to the user"
 describe("an Error and A2UI's error", () => {
   test("an Error is written as A2UI's error", () => {
-    const made = here.make({ severity: "error", context: { surface: "user_profile_card" }, title: "Expected stringOrPath, got integer", why: "", code: "VALIDATION_FAILED", path: "/components/0/text" })
+    const made = here.make({ severity: "error", context: { surface: "user_profile_card" }, title: "Expected stringOrPath, got integer", why: "", code: { domain: A2UI_DOMAIN, reason: "VALIDATION_FAILED" }, path: "/components/0/text" })
     // The spec's own example, "Standard validation error format".
     expect({ error: asA2UI(made) }).toEqual({ error: { code: "VALIDATION_FAILED", surfaceId: "user_profile_card", path: "/components/0/text", message: "Expected stringOrPath, got integer" } })
   })
@@ -195,7 +195,7 @@ describe("an Error and A2UI's error", () => {
     // The spec's own example, "error (Function Invocation Error)".
     const answered = '{"version":"1.0","error":{"code":"INVALID_FUNCTION_CALL","message":"Malformed callRendererFunction payload.","functionCallId":"delete_file_call_9"}}'
     const received = here.receiveA2UI("the renderer", answered)
-    expect(received.code).toBe("INVALID_FUNCTION_CALL")
+    expect(received.code).toEqual({ domain: "a2ui.org", reason: "INVALID_FUNCTION_CALL" })
     expect(received.title).toBe("Malformed callRendererFunction payload.")
     expect(received.ffi_call).toBe("delete_file_call_9")
     expect(received.why).toBe("the renderer said so as an A2UI error")
@@ -229,9 +229,68 @@ describe("an Error and A2UI's error", () => {
   })
 
   test("code and path cross with the rest", () => {
-    const made = here.make({ severity: "warn", context: { surface: "reach:grant" }, title: "the line was refused", why: "", code: "not_allowed", path: "/path" })
+    const made = here.make({ severity: "warn", context: { surface: "reach:grant" }, title: "the line was refused", why: "", code: { domain: "qntx", reason: "not_allowed" }, path: "/path" })
     const received = here.receive("peer", JSON.stringify(made))
-    expect(received.code).toBe("not_allowed")
+    expect(received.code).toEqual({ domain: "qntx", reason: "not_allowed" })
     expect(received.path).toBe("/path")
+  })
+})
+
+// "would rather have that relationship be explicit"
+describe("an Error and A2A's error", () => {
+  test("an Error crosses A2A whole", () => {
+    const made = pass(
+      from("kapteyn").make({ severity: "warn", context: { surface: "reach:grant" }, title: "the line was refused", why: "the vault is ROOT's in the compiled table", code: { domain: "qntx", reason: "not_allowed" }, path: "/path" }),
+      "q carried it to kapteyn",
+    )
+    const said = asA2A(made)
+    expect(said.message).toBe("the line was refused")
+    expect(said.details[0]).toEqual({ "@type": A2A_ERROR_INFO, reason: "not_allowed", domain: "qntx" })
+    expect(here.receiveA2A("kapteyn", JSON.stringify(said)).toJSON()).toEqual(made.toJSON())
+  })
+
+  test("an Error with no code is not written as A2A", () => {
+    expect(() => asA2A(here.make({ severity: "error", context: { surface: "s" }, title: "the store is gone", why: "" }))).toThrow("the store is gone")
+  })
+
+  test("an A2A error is received", () => {
+    // The reason and domain as a2a-go writes them (errordetails, ErrorInfo).
+    const answered = '{"message":"task not found","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"a2a-protocol.org","reason":"TASK_NOT_FOUND"}]}'
+    const received = here.receiveA2A("the agent at kapteyn", answered)
+    expect(received.code).toEqual({ domain: A2A_DOMAIN, reason: "TASK_NOT_FOUND" })
+    expect(received.title).toBe("task not found")
+    expect(received.why).toBe("the agent at kapteyn said so as an A2A error")
+    expect(received.raw).toBe(answered)
+    expect(received.source).toBe("here")
+  })
+
+  const notOne: Record<string, string> = {
+    "no message": '{"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"a2a-protocol.org","reason":"TASK_NOT_FOUND"}]}',
+    "no reason named": '{"message":"task not found"}',
+    "a reason, no domain": '{"message":"m","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TASK_NOT_FOUND"}]}',
+    "an Error that is not one": '{"message":"m","details":[{"@type":"type.googleapis.com/google.protobuf.Struct","sacredError":{"id":"x"}}]}',
+    "not JSON": "<html>",
+  }
+  for (const [name, answered] of Object.entries(notOne)) {
+    test(`what is no A2A error is this layer's finding: ${name}`, () => {
+      const received = here.receiveA2A("the agent", answered)
+      expect(received.title).toBe("the agent did not answer with an A2A error")
+      expect(received.raw).toBe(answered)
+      expect(received.why).not.toBe("")
+    })
+  }
+
+  test("a code that is half a code is not the shape", () => {
+    for (const code of ['"not_allowed"', '{"reason":"not_allowed"}', '{"domain":"qntx","reason":""}']) {
+      const answered = `{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1","code":${code}}`
+      expect(here.receive("peer", answered).title).toBe("peer did not answer with an Error")
+    }
+  })
+
+  test("the code its maker still holds is not the Error's", () => {
+    const code = { domain: "qntx", reason: "not_allowed" }
+    const made = here.make({ severity: "warn", context: { surface: "s" }, title: "t", why: "", code })
+    code.reason = "changed afterwards"
+    expect(made.code).toEqual({ domain: "qntx", reason: "not_allowed" })
   })
 })

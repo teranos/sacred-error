@@ -15,7 +15,7 @@ func TestAnErrorIsWrittenAsA2UIsError(t *testing.T) {
 		Severity: Err,
 		Context:  Context{Surface: "user_profile_card"},
 		Title:    "Expected stringOrPath, got integer",
-		Code:     "VALIDATION_FAILED",
+		Code:     Code{Domain: A2UIDomain, Reason: "VALIDATION_FAILED"},
 		Path:     "/components/0/text",
 	})
 	said, err := made.AsA2UI()
@@ -40,7 +40,9 @@ func TestAnA2UIErrorIsReceived(t *testing.T) {
 	answered := `{"version":"1.0","error":{"code":"INVALID_FUNCTION_CALL","message":"Malformed callRendererFunction payload.","functionCallId":"delete_file_call_9"}}`
 	received := here.ReceiveA2UI("the renderer", answered)
 
-	assert.Equal(t, "INVALID_FUNCTION_CALL", received.Code())
+	code, coded := received.Code()
+	require.True(t, coded)
+	assert.Equal(t, Code{Domain: "a2ui.org", Reason: "INVALID_FUNCTION_CALL"}, code)
 	assert.Equal(t, "Malformed callRendererFunction payload.", received.Title())
 	assert.Equal(t, "delete_file_call_9", received.FFICall())
 	assert.Equal(t, "the renderer said so as an A2UI error", received.Why())
@@ -86,11 +88,19 @@ func TestSeverityInA2UIsSpelling(t *testing.T) {
 
 // 「[Fable 5.2] The two fields cross with the rest, and an Error without them still reads.」
 func TestCodeAndPathCross(t *testing.T) {
-	made := here.Make(What{Severity: Warn, Context: Context{Surface: "reach:grant"}, Title: "the line was refused", Code: "not_allowed", Path: "/path"})
+	made := here.Make(What{Severity: Warn, Context: Context{Surface: "reach:grant"}, Title: "the line was refused", Code: Code{Domain: "qntx", Reason: "not_allowed"}, Path: "/path"})
 	crossed, err := json.Marshal(made)
 	require.NoError(t, err)
 	received := here.Receive("peer", string(crossed))
-	assert.Equal(t, "not_allowed", received.Code())
+	code, coded := received.Code()
+	require.True(t, coded)
+	assert.Equal(t, Code{Domain: "qntx", Reason: "not_allowed"}, code)
 	assert.Equal(t, "/path", received.Path())
-	assert.Empty(t, here.Receive("peer", `{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1"}`).Code())
+	_, coded = here.Receive("peer", `{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1"}`).Code()
+	assert.False(t, coded)
+	// 「[Fable 5.2] A code that is a bare string, or half a code, is not the shape.」
+	for _, code := range []string{`"not_allowed"`, `{"reason":"not_allowed"}`, `{"domain":"qntx"}`} {
+		answered := `{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1","code":` + code + `}`
+		assert.Equal(t, "peer did not answer with an Error", here.Receive("peer", answered).Title(), code)
+	}
 }

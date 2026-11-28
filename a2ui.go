@@ -11,6 +11,9 @@ import (
 	"encoding/json"
 )
 
+// 「[Fable 5.2] A2UIDomain is whose word an A2UI error's code is.」
+const A2UIDomain = "a2ui.org"
+
 // 「[Fable 5.2] A2UIError is the payload under A2UI's top-level `error` key. SurfaceID」
 // 「[Fable 5.2] and FunctionCallID are mutually exclusive there, and so they are here.」
 type A2UIError struct {
@@ -25,10 +28,10 @@ type A2UIError struct {
 // 「[Fable 5.2] it happened as the surface or the call that failed, and its path. A2UI」
 // 「[Fable 5.2] requires a code, and an Error made without one is not given one here.」
 func (e Error) AsA2UI() (A2UIError, error) {
-	if e.w.Code == "" {
+	if e.w.Code == nil {
 		return A2UIError{}, Newf("%q has no code, and A2UI's error requires one", e.w.Title)
 	}
-	said := A2UIError{Code: e.w.Code, Message: e.w.Title, Path: e.w.Path}
+	said := A2UIError{Code: e.w.Code.Reason, Message: e.w.Title, Path: e.w.Path}
 	if e.w.FFICall != "" {
 		said.FunctionCallID = e.w.FFICall
 	} else {
@@ -79,7 +82,7 @@ func (o *Origin) ReceiveA2UI(asked, answered string) Error {
 		Context:  Context{Surface: surface},
 		Title:    said.Message,
 		Why:      asked + " said so as an A2UI error",
-		Code:     said.Code,
+		Code:     Code{Domain: A2UIDomain, Reason: said.Code},
 		Path:     said.Path,
 		FFICall:  said.FunctionCallID,
 		Raw:      whole(answered),
