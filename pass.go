@@ -8,8 +8,8 @@ package sacred
 
 // 「[Opus 5.5] Pass is e as it came, with hop added to its trace. Nothing else of e changes.」
 func Pass(e Error, hop string) Error {
-	trace := make([]string, 0, len(e.Trace)+1)
-	trace = append(trace, e.Trace...)
-	e.Trace = append(trace, hop)
+	trace := make([]string, 0, len(e.w.Trace)+1)
+	trace = append(trace, e.w.Trace...)
+	e.w.Trace = append(trace, hop)
 	return e
 }

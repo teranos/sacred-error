@@ -3,6 +3,8 @@
 package sacred
 
 // "ERRORS ARE SACRED, WE NEVER DROP, SUPRESS, TRUNCATE, OR ADD LIES TO THEM"
+// "sacred-error should be the main owner of what we see as an error, the way an end user would experience it."
+// "make it so the system cannot lie"
 
 import (
 	"encoding/json"
@@ -20,18 +22,25 @@ const (
 	Panic Severity = "panic"
 )
 
+func (s Severity) known() bool {
+	switch s {
+	case Info, Warn, Err, Panic:
+		return true
+	}
+	return false
+}
+
 // 「[Opus 5.5] UnmarshalJSON refuses a label outside the set.」
 func (s *Severity) UnmarshalJSON(b []byte) error {
 	var label string
 	if err := json.Unmarshal(b, &label); err != nil {
 		return Wrap(err, "severity is not a string")
 	}
-	switch Severity(label) {
-	case Info, Warn, Err, Panic:
-		*s = Severity(label)
-		return nil
+	if !Severity(label).known() {
+		return Newf("severity %q is not one of info, warn, error, panic", label)
 	}
-	return Newf("severity %q is not one of info, warn, error, panic", label)
+	*s = Severity(label)
+	return nil
 }
 
 // 「[Opus 5.5] Anchor is where on a surface the failure was triggered, in pixels.」
@@ -47,9 +56,17 @@ type Context struct {
 	Anchor  *Anchor `json:"anchor,omitempty"`
 }
 
-// 「[Opus 5.5] Error is the value, src/lib.rs field for field. Every field is what the」
-// 「[Opus 5.5] writer put there; none is derived, shortened, or filled in on the way.」
+// 「[Fable 5.2] Error is the value, src/lib.rs field for field. Its fields are closed: an」
+// 「[Fable 5.2] Error exists because an Origin made it where something broke (Make), or」
+// 「[Fable 5.2] because it arrived from another layer (Receive). Nothing outside this package」
+// 「[Fable 5.2] writes a field, so no layer fills in another layer's error. Pass adds a hop's」
+// 「[Fable 5.2] one line and is the only change an Error takes after it is made.」
 type Error struct {
+	w wire
+}
+
+// 「[Fable 5.2] wire is the Error as it crosses, the same JSON every half reads and writes.」
+type wire struct {
 	ID             string   `json:"id"`
 	Severity       Severity `json:"severity"`
 	Context        Context  `json:"context"`
@@ -66,56 +83,86 @@ type Error struct {
 	RequiresReload bool     `json:"requires_reload,omitempty"`
 }
 
+// 「[Fable 5.2] What its maker put there, read and never written.」
+func (e Error) ID() string           { return e.w.ID }
+func (e Error) Severity() Severity   { return e.w.Severity }
+func (e Error) Context() Context     { return e.w.Context }
+func (e Error) Title() string        { return e.w.Title }
+func (e Error) Why() string          { return e.w.Why }
+func (e Error) Trace() []string      { return append([]string(nil), e.w.Trace...) }
+func (e Error) Raw() string          { return e.w.Raw }
+func (e Error) At() string           { return e.w.At }
+func (e Error) Source() string       { return e.w.Source }
+func (e Error) FFICall() string      { return e.w.FFICall }
+func (e Error) Location() string     { return e.w.Location }
+func (e Error) JSStack() string      { return e.w.JSStack }
+func (e Error) RawStderr() string    { return e.w.RawStderr }
+func (e Error) RequiresReload() bool { return e.w.RequiresReload }
+
 // 「[Opus 5.5] Error renders the value for a reader. The title is this side's finding;」
 // 「[Opus 5.5] the why is the library's words, kept apart and named.」
-func (e *Error) Error() string {
+func (e Error) Error() string {
 	var b strings.Builder
-	b.WriteString(e.Title)
-	if e.Why != "" {
+	b.WriteString(e.w.Title)
+	if e.w.Why != "" {
 		b.WriteString(" (")
-		if e.Source != "" {
-			b.WriteString(e.Source)
+		if e.w.Source != "" {
+			b.WriteString(e.w.Source)
 			b.WriteString(" said: ")
 		}
-		b.WriteString(e.Why)
+		b.WriteString(e.w.Why)
 		b.WriteString(")")
 	}
-	if e.FFICall != "" {
+	if e.w.FFICall != "" {
 		b.WriteString(" via ")
-		b.WriteString(e.FFICall)
+		b.WriteString(e.w.FFICall)
 	}
 	return b.String()
 }
 
-// 「[Opus 5.5] Unshaped is what crossed when it was not the shape: a panic message, a」
-// 「[Opus 5.5] static string, or a writer that has not been taught the shape yet. The text」
-// 「[Opus 5.5] is kept whole; nothing is dropped for having arrived in the wrong form.」
-type Unshaped struct {
-	Raw     string
-	Decode  error
-	FFICall string
+// 「[Fable 5.2] MarshalJSON writes the Error as it crosses. An Error nothing made, the」
+// 「[Fable 5.2] zero value, does not cross: it would say nothing happened nowhere.」
+func (e Error) MarshalJSON() ([]byte, error) {
+	if why := e.w.unmade(); why != "" {
+		return nil, Newf("this is not an Error an Origin made or received: %s", why)
+	}
+	return json.Marshal(e.w)
 }
 
-func (u *Unshaped) Error() string {
-	if u.FFICall != "" {
-		return u.Raw + " via " + u.FFICall
+// 「[Fable 5.2] UnmarshalJSON reads the shape and refuses what is not it: every half」
+// 「[Fable 5.2] requires the same fields, so what is an Error here is one everywhere.」
+func (e *Error) UnmarshalJSON(b []byte) error {
+	var present map[string]json.RawMessage
+	if err := json.Unmarshal(b, &present); err != nil {
+		return Wrap(err, "not a JSON object")
 	}
-	return u.Raw
+	for _, field := range []string{"id", "severity", "context", "title", "why", "at"} {
+		if _, there := present[field]; !there {
+			return Newf("%s is missing", field)
+		}
+	}
+	var w wire
+	if err := json.Unmarshal(b, &w); err != nil {
+		return err
+	}
+	if why := w.unmade(); why != "" {
+		return New(why)
+	}
+	e.w = w
+	return nil
 }
 
-// 「[Opus 5.5] Decode reads what crossed. The shape decodes into an *Error; anything else」
-// 「[Opus 5.5] comes back as an *Unshaped carrying the text and why it did not decode.」
-func Decode(text string) error {
-	trimmed := strings.TrimSpace(text)
-	if !strings.HasPrefix(trimmed, "{") {
-		return &Unshaped{Raw: text, Decode: New("not a JSON object")}
+// 「[Fable 5.2] unmade is why a wire is no Error, or empty when it is one.」
+func (w wire) unmade() string {
+	switch {
+	case w.ID == "":
+		return "it has no id"
+	case !w.Severity.known():
+		return "it has no severity"
+	case w.Context.Surface == "":
+		return "it does not say where it happened"
+	case w.Title == "":
+		return "it has no title"
 	}
-	var e Error
-	if err := json.Unmarshal([]byte(trimmed), &e); err != nil {
-		return &Unshaped{Raw: text, Decode: err}
-	}
-	if e.Title == "" && e.ID == "" {
-		return &Unshaped{Raw: text, Decode: New("a JSON object with neither id nor title is not the shape")}
-	}
-	return &e
+	return ""
 }

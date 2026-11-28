@@ -1,11 +1,14 @@
 package sacred
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+var here = From("here")
 
 // 「[Opus 5.5] What the Rust side writes decodes into the same fields, and the value is」
 // 「[Opus 5.5] the error: nothing on the way turned it into a sentence.」
@@ -14,45 +17,77 @@ func TestTheShapeCrossesWhole(t *testing.T) {
 		`"title":"failed to write an access token object s3://bucket/x.json","why":"HTTP Error: Bad Request (HTTP code 400)",` +
 		`"raw":"Write { .. }","at":"1","source":"duckdb","ffi_call":"duckdb_tokens_put","location":"s3://bucket/x.json"}`
 
-	err := Decode(wire)
-	var shaped *Error
-	require.True(t, As(err, &shaped), "decoded into %T", err)
-	assert.Equal(t, "ats-duckdb", shaped.Context.Surface)
-	assert.Equal(t, "write", shaped.Context.Region)
-	assert.Equal(t, "duckdb", shaped.Source)
-	assert.Equal(t, "duckdb_tokens_put", shaped.FFICall)
-	assert.Equal(t, "HTTP Error: Bad Request (HTTP code 400)", shaped.Why)
-	assert.Equal(t, "failed to write an access token object s3://bucket/x.json (duckdb said: HTTP Error: Bad Request (HTTP code 400)) via duckdb_tokens_put", err.Error())
+	received := here.Receive("duckdb_tokens_put", wire)
+	assert.Equal(t, "ats-duckdb", received.Context().Surface)
+	assert.Equal(t, "write", received.Context().Region)
+	assert.Equal(t, "duckdb", received.Source())
+	assert.Equal(t, "duckdb_tokens_put", received.FFICall())
+	assert.Equal(t, "HTTP Error: Bad Request (HTTP code 400)", received.Why())
+	assert.Equal(t, "failed to write an access token object s3://bucket/x.json (duckdb said: HTTP Error: Bad Request (HTTP code 400)) via duckdb_tokens_put", received.Error())
+
+	again, err := json.Marshal(received)
+	require.NoError(t, err)
+	assert.JSONEq(t, wire, string(again), "what was received is not what is passed on")
 }
 
-// 「[Opus 5.5] A severity outside the closed set is a contract violation, not Info. The」
-// 「[Opus 5.5] text is kept whole as Unshaped, with why it did not decode.」
-func TestAnUnknownSeverityFailsToDecode(t *testing.T) {
-	wire := `{"id":"x","severity":"mild","context":{"surface":"s"},"title":"t","why":"","at":"1"}`
-
-	err := Decode(wire)
-	var unshaped *Unshaped
-	require.True(t, As(err, &unshaped), "decoded into %T", err)
-	assert.Equal(t, wire, unshaped.Raw)
-	assert.Contains(t, unshaped.Decode.Error(), "mild")
+// "make it so the system cannot lie"
+// 「[Fable 5.2] An answer that is not an Error is this layer's own finding. The other」
+// 「[Fable 5.2] layer's words are kept whole, and nothing is made in its name.」
+func TestAnAnswerThatIsNoErrorIsThisLayersFinding(t *testing.T) {
+	for name, answered := range map[string]string{
+		"a severity outside the set": `{"id":"x","severity":"mild","context":{"surface":"s"},"title":"t","why":"","at":"1"}`,
+		"another shape":              `{"id":"ERR-1","error":"a runtime line opens only a plugin's route","timestamp":1}`,
+		"an id and nothing else":     `{"id":"x"}`,
+		"text":                       "panic reached the duckdb_storage_put FFI boundary: index out of range",
+		"a page":                     "<html><title>502: Bad gateway</title></html>",
+		"nothing":                    "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			received := here.Receive("kapteyn POST /api/reach", answered)
+			assert.Equal(t, "kapteyn POST /api/reach did not answer with an Error", received.Title())
+			assert.Equal(t, answered, received.Raw(), "the answer was not kept whole")
+			assert.Equal(t, "here", received.Source(), "the finding is not this layer's")
+			assert.Equal(t, Err, received.Severity())
+			assert.NotEmpty(t, received.Why())
+		})
+	}
 }
 
-// 「[Opus 5.5] A panic message or a static string is not the shape. It arrives whole.」
-func TestTextThatIsNotTheShapeIsKeptWhole(t *testing.T) {
-	err := Decode("panic reached the duckdb_storage_put FFI boundary: index out of range")
-	var unshaped *Unshaped
-	require.True(t, As(err, &unshaped))
-	assert.Equal(t, "panic reached the duckdb_storage_put FFI boundary: index out of range", err.Error())
+// 「[Fable 5.2] What a layer makes carries what only this package knows: an id of its」
+// 「[Fable 5.2] own, the time, the layer's name, and the line of code that made it.」
+func TestWhatIsMadeSaysWhoWhenAndWhere(t *testing.T) {
+	first := here.Make(What{Severity: Warn, Context: Context{Surface: "reach:grant"}, Title: "the line was refused", Why: "not allowed, path"})
+	second := here.Make(What{Severity: Warn, Context: Context{Surface: "reach:grant"}, Title: "the line was refused"})
+
+	assert.Equal(t, "here", first.Source())
+	assert.NotEqual(t, first.ID(), second.ID())
+	assert.NotEmpty(t, first.At())
+	assert.Contains(t, first.Location(), "TestWhatIsMadeSaysWhoWhenAndWhere")
+	assert.Empty(t, first.Trace())
+}
+
+// 「[Fable 5.2] A What that does not say what broke or where is itself what broke.」
+func TestAWhatThatSaysNothingIsItselfTheError(t *testing.T) {
+	made := here.Make(What{Why: "the store is gone"})
+	assert.Equal(t, Panic, made.Severity())
+	assert.Equal(t, "an Error was made that is not one", made.Title())
+	assert.Contains(t, made.Raw(), "the store is gone", "what was given is not kept")
+}
+
+// 「[Fable 5.2] An Error nothing made does not cross a boundary.」
+func TestAnErrorNothingMadeDoesNotCross(t *testing.T) {
+	_, err := json.Marshal(Error{})
+	require.Error(t, err)
 }
 
 // 「[Opus 5.5] Wrapping for context keeps the value reachable underneath.」
 func TestContextWrapsAndTheValueStays(t *testing.T) {
 	wire := `{"id":"x","severity":"error","context":{"surface":"ats-duckdb","region":"read"},"title":"failed to read the Users under p","why":"","at":"1"}`
-	err := Wrapf(Decode(wire), "failed to resolve the User reached by %q", "google:1")
+	err := Wrapf(here.Receive("duckdb_users_read", wire), "failed to resolve the User reached by %q", "google:1")
 
-	var shaped *Error
+	var shaped Error
 	require.True(t, As(err, &shaped))
-	assert.Equal(t, "read", shaped.Context.Region)
+	assert.Equal(t, "read", shaped.Context().Region)
 	assert.Contains(t, err.Error(), "google:1")
 	assert.Contains(t, err.Error(), "failed to read the Users under p")
 }

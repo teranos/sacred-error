@@ -10,6 +10,29 @@ own contract for how it crosses a boundary.
 Errors are sacred. Never collapsed, dropped, swallowed or suppressed. They
 land in front of the user, contextually, at the point of interaction.
 
+## What a layer does with an Error
+
+"sacred-error should be the main owner of what we see as an error, the way an end user would experience it."
+
+"each step in the thread should only say their thing, nothing more"
+
+"make it so the system cannot lie"
+
+「[Fable 5.2] An Error's fields are closed in every half that makes one. A layer has three things it can do, and this repository is where each is done:」
+
+1. 「[Fable 5.2] **Make** its own, where something broke. The layer names itself once as an origin and says what it alone knows: severity, where, what did not happen, what was said of it, the payload. The id, the time, the source and the line of code are filled in here. A make that leaves out where or what is itself the Error, at panic severity.」
+2. 「[Fable 5.2] **Receive** one from the layer it asked. That layer's Error comes back as it was made. An answer that is not an Error is the receiving layer's own finding, "*asked* did not answer with an Error", with the answer whole as its raw. No layer makes another layer's Error for it.」
+3. 「[Fable 5.2] **Pass** one on, adding one line to its trace that says what this hop did. Nothing else of it changes.」
+
+| | make | receive | pass |
+| --- | --- | --- | --- |
+| Go | `From(name).Make(What{})` | `.Receive(asked, answered)` | `Pass(e, hop)` |
+| Rust | `Origin::new(name, clock).make(What)` | `.receive(asked, answered)` | `e.pass(hop)` |
+| TypeScript | `from(name).make(what)` | `.receive(asked, answered)` | `pass(e, hop)` |
+| Swift | `Origin(name).make(What)` | `.receive(asked, answered)` | `e.pass(hop)` |
+
+「[Fable 5.2] `src/Error.elm` reads an Error's first eight fields and draws it. It does not make, receive or pass.」
+
 ## What the axiom forbids
 
 1. **Silent drops.** No `Err _ -> (model, Cmd.none)`, no `.catch(() => {})`,
@@ -29,9 +52,11 @@ land in front of the user, contextually, at the point of interaction.
 
 ## What the axiom requires
 
-1. **One type.** `src/lib.rs` and `src/Error.elm` in this repository are the
-   same value in two languages, and the tests either side are what keep them
-   agreeing. An unknown severity fails the decode rather than defaulting.
+1. **One type.** `src/lib.rs`, `error.go`, `src/error.ts` and
+   `Sources/SacredError` in this repository are the same value, and the tests
+   on each side are what keep them agreeing. An unknown severity fails the
+   decode rather than defaulting, and so does an absent or empty id, surface
+   or title.
 2. **One render path.** `Error.view` is canonical. The log uses it, inline
    surfaces use it, the panic banner uses it. A new component that wants to
    show a failure imports it rather than rolling a div.
@@ -79,7 +104,8 @@ trace dimmed to `#aaa` and indented one level so the eye can skip it.
 1. `error:` the one-line title.
 2. `why:` the cause chain. For a decode failure, the path plus expected
    versus got. For an FFI failure, which call and which argument.
-3. `trace:` the chain leading up to it, drained at the moment of emission.
+3. `trace:` the chain leading up to it, drained at the moment of emission,
+   and after it one line for each hop it was passed through, in order.
 4. `dismiss [esc]`, small, bottom right.
 
 **Dismissal** is a state transition, not a destroy. The same DOM element
@@ -90,8 +116,4 @@ historical mirror, for tracing a session, not for attention.
 
 ## Consumers
 
-The Rust half is a crate; the Elm half is a package. Each consumer keeps its
-own buffer and its own id namespace — `err-rust`, `err-roam`, `err-csa` —
-because the id prefix and the clock differ per binary, and a shared bus would
-force them to agree on both. That leaves each consumer's own error module at
-roughly fifty lines: a thread-local, and thin constructors over these types.
+「[Fable 5.2] A consumer names its origin once and has make, receive and pass. What stays the consumer's is the buffer it keeps its Errors in, and in Rust the clock it gives its origin, because a binary with no clock says so with an empty time and an invented one would be a lie.」

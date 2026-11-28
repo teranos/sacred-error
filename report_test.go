@@ -17,14 +17,17 @@ func TestABinarySpendsOnlyItsOwnBudget(t *testing.T) {
 	var sent []*sentry.Event
 	r := newReporter(func() time.Time { return day }, 2, func(e *sentry.Event) { sent = append(sent, e) })
 
-	for _, id := range []string{"a", "b", "c", "d"} {
-		r.shown(&Error{ID: id, Severity: Err, Title: "failed"}, nil)
+	failed := func() Error {
+		return here.Make(What{Severity: Err, Context: Context{Surface: "fleet"}, Title: "failed"})
+	}
+	for range 4 {
+		r.shown(failed(), nil)
 	}
 	assert.Len(t, sent, 2)
 	assert.Equal(t, 2, r.withheld)
 
 	day = day.Add(24 * time.Hour)
-	assert.True(t, r.shown(&Error{ID: "e", Severity: Err, Title: "failed"}, nil), "the next day's budget is whole again")
+	assert.True(t, r.shown(failed(), nil), "the next day's budget is whole again")
 	assert.Zero(t, r.withheld)
 }
 
@@ -50,22 +53,23 @@ func TestOnlyWhatWasShownLeavesAndOnceByItsId(t *testing.T) {
 	sentry.CaptureMessage("the node stopped")
 	assert.Empty(t, transport.Events(), "an error nobody was shown left")
 
-	seen := &Error{
-		ID:       "7f3a",
+	seen := Pass(here.Make(What{
 		Severity: Err,
 		Context:  Context{Surface: "pulse", Region: "schedule"},
 		Title:    "the schedule did not save",
 		Why:      "the store is gone",
-		Trace:    []string{"pressed save", "PUT /api/pulse/schedules/9"},
+	}), "PUT /api/pulse/schedules/9")
+	told := func(severity Severity, title string) Error {
+		return here.Make(What{Severity: severity, Context: Context{Surface: "pulse"}, Title: title})
 	}
-	assert.False(t, Shown(&Error{ID: "w1", Severity: Warn, Title: "the namespace is disabled"}, nil), "a warn a person was told is not what went bad")
-	assert.False(t, Shown(&Error{ID: "i1", Severity: Info, Title: "the key is already held"}, nil), "an info is no error")
+	assert.False(t, Shown(told(Warn, "the namespace is disabled"), nil), "a warn a person was told is not what went bad")
+	assert.False(t, Shown(told(Info, "the key is already held"), nil), "an info is no error")
 	assert.True(t, Shown(seen, New("the store is gone")))
 	assert.False(t, Shown(seen, New("the store is gone")), "the same failure shown twice is one report")
 	events := transport.Events()
 	require.Len(t, events, 1)
 	assert.Equal(t, "the schedule did not save", events[0].Message, "the issue reads as the person saw it")
-	assert.Equal(t, "7f3a", events[0].Tags["error_id"])
+	assert.Equal(t, seen.ID(), events[0].Tags["error_id"])
 	assert.Equal(t, "pulse", events[0].Tags["surface"])
 	assert.Equal(t, "the store is gone", events[0].Contexts["shown"]["why"])
 }
