@@ -183,7 +183,7 @@ test("an answer JSON cannot write is still received, as this layer's finding", (
 describe("an Error and A2UI's error", () => {
   test("an Error is written as A2UI's error", () => {
     const made = here.make({ severity: "error", context: { surface: "user_profile_card" }, title: "Expected stringOrPath, got integer", why: "", code: "VALIDATION_FAILED", path: "/components/0/text" })
-    // The spec's own example, "Standard validation error format".
+    // 「[Fable 5.2] The spec's own example, "Standard validation error format".」
     expect({ error: asA2UI(made) }).toEqual({ error: { code: "VALIDATION_FAILED", surfaceId: "user_profile_card", path: "/components/0/text", message: "Expected stringOrPath, got integer" } })
   })
 
@@ -192,7 +192,7 @@ describe("an Error and A2UI's error", () => {
   })
 
   test("an A2UI error is received", () => {
-    // The spec's own example, "error (Function Invocation Error)".
+    // 「[Fable 5.2] The spec's own example, "error (Function Invocation Error)".」
     const answered = '{"version":"1.0","error":{"code":"INVALID_FUNCTION_CALL","message":"Malformed callRendererFunction payload.","functionCallId":"delete_file_call_9"}}'
     const received = here.receiveA2UI("the renderer", answered)
     expect(received.code).toBe("INVALID_FUNCTION_CALL")
