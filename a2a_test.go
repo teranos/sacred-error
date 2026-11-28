@@ -17,7 +17,7 @@ func TestAnErrorCrossesA2AWhole(t *testing.T) {
 		Title:    "the line was refused",
 		Why:      "the vault is ROOT's in the compiled table",
 		Code:     Code{Domain: "qntx", Reason: "not_allowed"},
-		Path:     "/path",
+		Path:     At("/path"),
 	}), "q carried it to kapteyn")
 
 	said, err := made.AsA2A()

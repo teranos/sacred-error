@@ -126,3 +126,65 @@ func TestAnAnswerThatIsNotTextIsKeptWhole(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, answered, string(kept))
 }
+
+// 「[Fable 5.2] The empty JSON pointer points at the whole document. It is a path, and crosses.」
+func TestAnEmptyPathIsAPath(t *testing.T) {
+	made := here.Make(What{Severity: Warn, Context: Context{Surface: "s"}, Title: "the document is not valid", Path: At("")})
+	crossed, err := json.Marshal(made)
+	require.NoError(t, err)
+	assert.Contains(t, string(crossed), `"path":""`, "the empty path was dropped")
+
+	path, pathed := here.Receive("peer", string(crossed)).Path()
+	assert.True(t, pathed)
+	assert.Empty(t, path)
+
+	_, pathed = here.Make(What{Severity: Warn, Context: Context{Surface: "s"}, Title: "t"}).Path()
+	assert.False(t, pathed, "a path was given to an Error that had none")
+
+	said, err := here.Make(What{Severity: Warn, Context: Context{Surface: "s"}, Title: "t", Code: Code{Domain: "a2ui.org", Reason: "VALIDATION_FAILED"}, Path: At("")}).AsA2UI()
+	require.NoError(t, err)
+	wire, err := json.Marshal(said)
+	require.NoError(t, err)
+	assert.Contains(t, string(wire), `"path":""`)
+}
+
+// 「[Fable 5.2] What the maker still holds of the path is not the Error's.」
+func TestTheMakersPathIsNotTheErrors(t *testing.T) {
+	path := At("/a")
+	made := here.Make(What{Severity: Warn, Context: Context{Surface: "s"}, Title: "t", Path: path})
+	*path = "/changed"
+	got, _ := made.Path()
+	assert.Equal(t, "/a", got)
+}
+
+// "make it so the system cannot lie"
+// 「[Fable 5.2] A member that is there twice is not the shape: two halves of a context」
+// 「[Fable 5.2] are not read as one context nobody wrote.」
+func TestAMemberThatIsThereTwiceIsNotTheShape(t *testing.T) {
+	for name, answered := range map[string]string{
+		"two contexts": `{"id":"x","severity":"warn","context":{"surface":"s"},"context":{"region":"r"},"title":"t","why":"","at":"1"}`,
+		"two surfaces": `{"id":"x","severity":"warn","context":{"surface":"s","surface":"z"},"title":"t","why":"","at":"1"}`,
+		"two titles":   `{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","title":"u","why":"","at":"1"}`,
+		"two reasons":  `{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1","code":{"domain":"d","reason":"a","reason":"b"}}`,
+		"two xs":       `{"id":"x","severity":"warn","context":{"surface":"s","anchor":{"x":1,"x":2,"y":3}},"title":"t","why":"","at":"1"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			received := here.Receive("peer", answered)
+			assert.Equal(t, "peer did not answer with an Error", received.Title())
+			assert.Contains(t, received.Why(), "is there twice")
+			assert.Equal(t, answered, received.Raw())
+		})
+	}
+	// 「[Fable 5.2] A member this package does not read may repeat, and a line of a trace」
+	// 「[Fable 5.2] that reads like a member is a line.」
+	for name, answered := range map[string]string{
+		"an unread member twice": `{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1","extra":1,"extra":2}`,
+		"unread objects":         `{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1","extra":{"id":1,"id":2,"context":{"surface":1,"surface":2}}}`,
+		"trace lines":            `{"id":"x","severity":"warn","context":{"surface":"s"},"title":"t","why":"","at":"1","trace":["title","title","id"]}`,
+		"a value like a member":  `{"id":"title","severity":"warn","context":{"surface":"title"},"title":"title","why":"title","at":"1"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, "x", strings.Replace(here.Receive("peer", answered).ID(), "title", "x", 1), answered)
+		})
+	}
+}

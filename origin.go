@@ -44,8 +44,9 @@ type What struct {
 	// 「[Fable 5.2] Code is what a program reads of it, with whose word it is. The zero」
 	// 「[Fable 5.2] Code is no code.」
 	Code Code
-	// 「[Fable 5.2] Path is the JSON pointer to what failed: A2UI's `path`.」
-	Path string
+	// 「[Fable 5.2] Path is the JSON pointer to what failed: A2UI's `path`. At gives one;」
+	// 「[Fable 5.2] nil is no path, and At("") is the whole document.」
+	Path *string
 	// 「[Fable 5.2] Raw is the payload that failed, whole.」
 	Raw     string
 	FFICall string
@@ -82,7 +83,7 @@ func (o *Origin) make(what What, location string) Error {
 		Title:          what.Title,
 		Why:            what.Why,
 		Code:           coded(what.Code),
-		Path:           what.Path,
+		Path:           copied(what.Path),
 		Raw:            what.Raw,
 		At:             at.Format(time.RFC3339Nano),
 		Source:         o.name,
@@ -154,4 +155,13 @@ func coded(code Code) *Code {
 		return nil
 	}
 	return &code
+}
+
+// 「[Fable 5.2] copied is a path of the Error's own: what the caller still holds is not it.」
+func copied(path *string) *string {
+	if path == nil {
+		return nil
+	}
+	own := *path
+	return &own
 }

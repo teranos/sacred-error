@@ -7,6 +7,7 @@ package sacred
 // "make it so the system cannot lie"
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 )
@@ -73,7 +74,7 @@ type wire struct {
 	Title          string   `json:"title"`
 	Why            string   `json:"why"`
 	Code           *Code    `json:"code,omitempty"`
-	Path           string   `json:"path,omitempty"`
+	Path           *string  `json:"path,omitempty"`
 	Trace          []string `json:"trace,omitempty"`
 	Raw            string   `json:"raw,omitempty"`
 	At             string   `json:"at"`
@@ -90,7 +91,6 @@ func (e Error) ID() string           { return e.w.ID }
 func (e Error) Severity() Severity   { return e.w.Severity }
 func (e Error) Title() string        { return e.w.Title }
 func (e Error) Why() string          { return e.w.Why }
-func (e Error) Path() string         { return e.w.Path }
 func (e Error) Trace() []string      { return append([]string(nil), e.w.Trace...) }
 func (e Error) Raw() string          { return e.w.Raw }
 func (e Error) At() string           { return e.w.At }
@@ -120,6 +120,18 @@ type Code struct {
 	Domain string `json:"domain"`
 	Reason string `json:"reason"`
 }
+
+// 「[Fable 5.2] Path is the JSON pointer to what failed, and whether the Error has one.」
+// 「[Fable 5.2] The empty pointer is a pointer: it points at the whole document.」
+func (e Error) Path() (string, bool) {
+	if e.w.Path == nil {
+		return "", false
+	}
+	return *e.w.Path, true
+}
+
+// 「[Fable 5.2] At is a path for a What: At("") is the whole document, and no path is nil.」
+func At(pointer string) *string { return &pointer }
 
 // 「[Fable 5.2] Code is the Error's code, and whether it has one.」
 func (e Error) Code() (Code, bool) {
@@ -183,6 +195,12 @@ func (e *Error) UnmarshalJSON(b []byte) error {
 			return Newf("%s is not a string", field)
 		}
 	}
+	// 「[Fable 5.2] Go's decoder takes a member that is there twice and merges the two. A」
+	// 「[Fable 5.2] context with a surface, then a context with a region, would be read as」
+	// 「[Fable 5.2] one context nobody wrote.」
+	if twice := repeated(b); twice != "" {
+		return Newf("%s is there twice", twice)
+	}
 	var w wire
 	if err := json.Unmarshal(b, &w); err != nil {
 		return err
@@ -211,4 +229,79 @@ func (w wire) unmade() string {
 		return "its code has no reason"
 	}
 	return ""
+}
+
+// 「[Fable 5.2] known is the members this package reads, by the object they are in.」
+var known = map[string][]string{
+	"":               {"id", "severity", "context", "title", "why", "code", "path", "trace", "raw", "at", "source", "ffi_call", "location", "js_stack", "raw_stderr", "requires_reload"},
+	"context":        {"surface", "region", "anchor"},
+	"context.anchor": {"x", "y"},
+	"code":           {"domain", "reason"},
+}
+
+// 「[Fable 5.2] repeated is the first member this package reads that is in its object」
+// 「[Fable 5.2] twice, or empty. A member it does not read may repeat: it is not read.」
+func repeated(b []byte) string {
+	type object struct {
+		path string
+		seen map[string]bool
+		key  string
+		list bool
+	}
+	var open []*object
+	dec := json.NewDecoder(bytes.NewReader(b))
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		var in *object
+		if len(open) > 0 {
+			in = open[len(open)-1]
+		}
+		switch t := token.(type) {
+		case json.Delim:
+			switch t {
+			case '{', '[':
+				path := "?"
+				switch {
+				case in == nil:
+					path = ""
+				case !in.list && in.path != "?" && in.key != "":
+					path = strings.TrimPrefix(in.path+"."+in.key, ".")
+				}
+				if _, read := known[path]; !read || t == '[' {
+					path = "?"
+				}
+				if in != nil {
+					in.key = ""
+				}
+				open = append(open, &object{path: path, seen: map[string]bool{}, list: t == '['})
+			default:
+				open = open[:len(open)-1]
+			}
+		case string:
+			if in == nil || in.list {
+				continue
+			}
+			if in.key != "" {
+				in.key = ""
+				continue
+			}
+			in.key = t
+			for _, member := range known[in.path] {
+				if member != t || in.path == "?" {
+					continue
+				}
+				if in.seen[t] {
+					return strings.TrimPrefix(in.path+"."+t, ".")
+				}
+				in.seen[t] = true
+			}
+		default:
+			if in != nil && !in.list {
+				in.key = ""
+			}
+		}
+	}
 }
