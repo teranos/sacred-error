@@ -8,8 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Each layer's words stay in the message, outermost first, and the failure
-// underneath is still the one Is finds.
+// 「[Opus 5.5] Each layer's words stay in the message, outermost first, and the failure」
+// 「[Opus 5.5] underneath is still the one Is finds.」
 func TestEveryLayerIsKept(t *testing.T) {
 	base := New("connection refused")
 	err := Wrapf(base, "failed to dial %s", "db:5432")
@@ -20,14 +20,14 @@ func TestEveryLayerIsKept(t *testing.T) {
 	assert.False(t, Is(err, New("connection reset")))
 }
 
-// Is matches by type and message, not by pointer: a failure built with the
-// same words is the same failure, across a process boundary too.
+// 「[Opus 5.5] Is matches by type and message, not by pointer: a failure built with the」
+// 「[Opus 5.5] same words is the same failure, across a process boundary too.」
 func TestIsMatchesTheSameWords(t *testing.T) {
 	err := Wrap(New("connection refused"), "failed to dial")
 	assert.True(t, Is(err, New("connection refused")))
 }
 
-// The stack is where the failure was built, not where it was read.
+// 「[Opus 5.5] The stack is where the failure was built, not where it was read.」
 func TestTheStackNamesWhereItWasBuilt(t *testing.T) {
 	err := Newf("failed at %d", 42)
 	assert.Contains(t, fmt.Sprintf("%+v", err), "carry_test.go")
@@ -38,7 +38,7 @@ type shapeless struct{ msg string }
 
 func (e *shapeless) Error() string { return e.msg }
 
-// A typed failure stays reachable under any number of wraps.
+// 「[Opus 5.5] A typed failure stays reachable under any number of wraps.」
 func TestAsFindsTheTypeUnderWraps(t *testing.T) {
 	err := Wrap(Wrap(&shapeless{msg: "custom"}, "inner"), "outer")
 	var found *shapeless
@@ -46,7 +46,7 @@ func TestAsFindsTheTypeUnderWraps(t *testing.T) {
 	assert.Equal(t, "custom", found.msg)
 }
 
-// Details and hints travel beside the message through later wraps.
+// 「[Opus 5.5] Details and hints travel beside the message through later wraps.」
 func TestDetailsAndHintsTravel(t *testing.T) {
 	err := WithDetail(New("refused"), "namespace=p")
 	err = WithHintf(err, "grant %s first", "REACH")
@@ -58,13 +58,13 @@ func TestDetailsAndHintsTravel(t *testing.T) {
 	assert.Equal(t, []string{"grant REACH first", "or ask the root"}, GetAllHints(err))
 }
 
-// A second failure met while handling the first is carried, not dropped.
+// 「[Opus 5.5] A second failure met while handling the first is carried, not dropped.」
 func TestASecondaryFailureIsCarried(t *testing.T) {
 	err := WithSecondaryError(New("write failed"), New("rollback failed"))
 	assert.Contains(t, fmt.Sprintf("%+v", err), "rollback failed")
 }
 
-// Wrapping nothing is nothing: there is no failure to carry.
+// 「[Opus 5.5] Wrapping nothing is nothing: there is no failure to carry.」
 func TestWrappingNilIsNil(t *testing.T) {
 	assert.Nil(t, Wrap(nil, "context"))
 	assert.Nil(t, Wrapf(nil, "context %d", 1))
