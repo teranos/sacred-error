@@ -95,11 +95,25 @@ func TestACallerSpendsOnlyItsOwnCeiling(t *testing.T) {
 	assert.Empty(t, sent[0].Tags[ceilingTag])
 	assert.NotEmpty(t, sent[1].Tags[ceilingTag], "the last report a caller sends says the rest is counted")
 	assert.Equal(t, 3, r.withheld)
-	assert.Equal(t, 3, r.byCaller[sent[0].Tags["caller"]].withheld)
+	assert.Equal(t, map[string]int{sent[0].Tags["caller"]: 3}, r.withheldBy())
 
 	assert.True(t, r.shown(quiet(), nil), "another caller is not held by the first one's ceiling")
 	assert.NotEqual(t, sent[0].Tags["caller"], sent[2].Tags["caller"])
 
 	day = day.Add(24 * time.Hour)
+	assert.Empty(t, r.withheldBy(), "yesterday's withheld is said as today's")
 	assert.True(t, r.shown(spamming(), nil), "the next day a caller's ceiling is whole again")
+}
+
+// 「[Opus 5.5] Two callers whose names read alike once joined are two callers.」
+func TestTwoCallersAreTwoWhateverTheirNames(t *testing.T) {
+	day := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	sent := 0
+	r := newReporter(func() time.Time { return day }, 100, 1, func(*sentry.Event) { sent++ })
+	made := func(origin, location string) Error {
+		return From(origin).Make(What{Severity: Err, Context: Context{Surface: "vault"}, Title: "failed", Location: location})
+	}
+	assert.True(t, r.shown(made("vault worker", "notes.go:42"), nil))
+	assert.True(t, r.shown(made("vault", "worker notes.go:42"), nil), "another caller spent this one's ceiling")
+	assert.Equal(t, 2, sent)
 }

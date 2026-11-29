@@ -52,7 +52,7 @@ type reporter struct {
 	sent      int
 	withheld  int
 	ids       map[string]bool
-	byCaller  map[string]*caller
+	byCaller  map[callerKey]*caller
 	send      func(*sentry.Event)
 }
 
@@ -99,11 +99,24 @@ func onlyShown(next func(*sentry.Event, *sentry.EventHint) *sentry.Event) func(*
 }
 
 func newReporter(now func() time.Time, perDay, perCaller int, send func(*sentry.Event)) *reporter {
-	return &reporter{now: now, perDay: perDay, perCaller: perCaller, ids: map[string]bool{}, byCaller: map[string]*caller{}, send: send}
+	return &reporter{now: now, perDay: perDay, perCaller: perCaller, ids: map[string]bool{}, byCaller: map[callerKey]*caller{}, send: send}
 }
 
-// 「[Opus 5.5] callerOfError is the origin and the line of code that made the Error.」
-func callerOfError(w wire) string { return w.Source + " " + w.Location }
+// 「[Opus 5.5] callerKey is the origin and the line of code that made the Error, as the two」
+// 「[Opus 5.5] they are: an origin's name and a location may both hold a space.」
+type callerKey struct{ source, location string }
+
+func callerOfError(w wire) callerKey { return callerKey{w.Source, w.Location} }
+
+// 「[Opus 5.5] String is the caller as Sentry's tag and WithheldBy say it.」
+func (k callerKey) String() string { return k.source + " " + k.location }
+
+// 「[Opus 5.5] today starts a new UTC day's counts when the day has turned. Called with r.mu held.」
+func (r *reporter) today() {
+	if day := r.now().UTC().Format(time.DateOnly); day != r.day {
+		r.day, r.sent, r.withheld, r.ids, r.byCaller = day, 0, 0, map[string]bool{}, map[callerKey]*caller{}
+	}
+}
 
 // 「[Opus 5.5] Shown reports the Error a person was shown, as they saw it. cause is the」
 // 「[Opus 5.5] failure under it, whose stack says where in the code it came from. Once for」
@@ -126,9 +139,7 @@ func Shown(shown Error, cause error) bool {
 func (r *reporter) shown(shown Error, cause error) bool {
 	seen := shown.w
 	r.mu.Lock()
-	if day := r.now().UTC().Format(time.DateOnly); day != r.day {
-		r.day, r.sent, r.withheld, r.ids, r.byCaller = day, 0, 0, map[string]bool{}, map[string]*caller{}
-	}
+	r.today()
 	if seen.ID != "" && r.ids[seen.ID] {
 		r.mu.Unlock()
 		return false
@@ -175,7 +186,7 @@ func (r *reporter) shown(shown Error, cause error) bool {
 		event.Tags["region"] = seen.Context.Region
 	}
 	event.Tags[shownTag] = "true"
-	event.Tags["caller"] = who
+	event.Tags["caller"] = who.String()
 	if last {
 		event.Tags[ceilingTag] = "this caller reports no more today; what it fails after this is counted, not sent"
 	}
@@ -230,12 +241,17 @@ func WithheldBy() map[string]int {
 	if r == nil {
 		return nil
 	}
+	return r.withheldBy()
+}
+
+func (r *reporter) withheldBy() map[string]int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.today()
 	held := map[string]int{}
 	for who, c := range r.byCaller {
 		if c.withheld > 0 {
-			held[who] = c.withheld
+			held[who.String()] += c.withheld
 		}
 	}
 	return held
