@@ -15,7 +15,7 @@ import (
 func TestABinarySpendsOnlyItsOwnBudget(t *testing.T) {
 	day := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 	var sent []*sentry.Event
-	r := newReporter(func() time.Time { return day }, 2, func(e *sentry.Event) { sent = append(sent, e) })
+	r := newReporter(func() time.Time { return day }, 2, 0, func(e *sentry.Event) { sent = append(sent, e) })
 
 	failed := func() Error {
 		return here.Make(What{Severity: Err, Context: Context{Surface: "fleet"}, Title: "failed"})
@@ -72,4 +72,48 @@ func TestOnlyWhatWasShownLeavesAndOnceByItsId(t *testing.T) {
 	assert.Equal(t, seen.ID(), events[0].Tags["error_id"])
 	assert.Equal(t, "pulse", events[0].Tags["surface"])
 	assert.Equal(t, "the store is gone", events[0].Contexts["shown"]["why"])
+}
+
+// "why isnt the idea landing that sacred should own policy with regards to how many errors we send to sentry as a ceiling per caller ?"
+// 「[Opus 5.5] One caller reports up to its ceiling and no further, its last report says so,」
+// 「[Opus 5.5] and another caller still reports within the binary's budget.」
+func TestACallerSpendsOnlyItsOwnCeiling(t *testing.T) {
+	day := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	var sent []*sentry.Event
+	r := newReporter(func() time.Time { return day }, 100, 2, func(e *sentry.Event) { sent = append(sent, e) })
+
+	spamming := func() Error {
+		return here.Make(What{Severity: Err, Context: Context{Surface: "vault"}, Title: "the notes were not read"})
+	}
+	quiet := func() Error {
+		return here.Make(What{Severity: Err, Context: Context{Surface: "pulse"}, Title: "the schedule did not save"})
+	}
+	for range 5 {
+		r.shown(spamming(), nil)
+	}
+	require.Len(t, sent, 2, "one caller spent more than its ceiling")
+	assert.Empty(t, sent[0].Tags[ceilingTag])
+	assert.NotEmpty(t, sent[1].Tags[ceilingTag], "the last report a caller sends says the rest is counted")
+	assert.Equal(t, 3, r.withheld)
+	assert.Equal(t, map[string]int{sent[0].Tags["caller"]: 3}, r.withheldBy())
+
+	assert.True(t, r.shown(quiet(), nil), "another caller is not held by the first one's ceiling")
+	assert.NotEqual(t, sent[0].Tags["caller"], sent[2].Tags["caller"])
+
+	day = day.Add(24 * time.Hour)
+	assert.Empty(t, r.withheldBy(), "yesterday's withheld is said as today's")
+	assert.True(t, r.shown(spamming(), nil), "the next day a caller's ceiling is whole again")
+}
+
+// 「[Opus 5.5] Two callers whose names read alike once joined are two callers.」
+func TestTwoCallersAreTwoWhateverTheirNames(t *testing.T) {
+	day := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	sent := 0
+	r := newReporter(func() time.Time { return day }, 100, 1, func(*sentry.Event) { sent++ })
+	made := func(origin, location string) Error {
+		return From(origin).Make(What{Severity: Err, Context: Context{Surface: "vault"}, Title: "failed", Location: location})
+	}
+	assert.True(t, r.shown(made("vault worker", "notes.go:42"), nil))
+	assert.True(t, r.shown(made("vault", "worker notes.go:42"), nil), "another caller spent this one's ceiling")
+	assert.Equal(t, 2, sent)
 }

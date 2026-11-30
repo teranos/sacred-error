@@ -6,8 +6,8 @@ package sacred
 //
 // 「[Opus 5.5] An error in Sentry is the Error a person was shown, as they saw it: its title,」
 // 「[Opus 5.5] its why, where on the surface, and the trace leading up to it. It is reported」
-// 「[Opus 5.5] here and nowhere else: once by its id, within this binary's own」
-// 「[Opus 5.5] budget for the day. The binary's Sentry client is started here, with the rest」
+// 「[Opus 5.5] here and nowhere else: once by its id, within its caller's ceiling and this」
+// 「[Opus 5.5] binary's own budget for the day. The binary's Sentry client is started here, with the rest」
 // 「[Opus 5.5] of its options as the binary gives them, and an error event that did not come」
 // 「[Opus 5.5] through Shown is not sent. A binary past its budget spends no other's.」
 
@@ -26,7 +26,16 @@ type Reporting struct {
 	Client sentry.ClientOptions
 	// 「[Opus 5.5] PerDay is how many failures this binary reports in one UTC day.」
 	PerDay int
+	// "why isnt the idea landing that sacred should own policy with regards to how many errors we send to sentry as a ceiling per caller ?"
+	// 「[Opus 5.5] PerCaller is how many failures one caller reports in one UTC day, within」
+	// 「[Opus 5.5] PerDay. A caller is the origin and the line of code that made the Error.」
+	// 「[Opus 5.5] Zero is no ceiling of a caller's own: the binary's alone holds.」
+	PerCaller int
 }
+
+// 「[Opus 5.5] ceilingTag is on the last report a caller sends in a day: what it fails」
+// 「[Opus 5.5] after that is counted here, and Sentry is told so by the report itself.」
+const ceilingTag = "sacred.ceiling"
 
 // 「[Opus 5.5] shownTag marks an event that came through Shown.」
 const shownTag = "sacred.shown"
@@ -35,14 +44,22 @@ const shownTag = "sacred.shown"
 const idsHeld = 4096
 
 type reporter struct {
-	mu       sync.Mutex
-	now      func() time.Time
-	perDay   int
-	day      string
+	mu        sync.Mutex
+	now       func() time.Time
+	perDay    int
+	perCaller int
+	day       string
+	sent      int
+	withheld  int
+	ids       map[string]bool
+	byCaller  map[callerKey]*caller
+	send      func(*sentry.Event)
+}
+
+// 「[Opus 5.5] caller is what one caller reported today, and what was held back of it.」
+type caller struct {
 	sent     int
 	withheld int
-	ids      map[string]bool
-	send     func(*sentry.Event)
 }
 
 var (
@@ -64,7 +81,7 @@ func Report(r Reporting) error {
 	}
 	reportingMu.Lock()
 	defer reportingMu.Unlock()
-	current = newReporter(time.Now, r.PerDay, func(e *sentry.Event) { sentry.CaptureEvent(e) })
+	current = newReporter(time.Now, r.PerDay, r.PerCaller, func(e *sentry.Event) { sentry.CaptureEvent(e) })
 	return nil
 }
 
@@ -81,8 +98,24 @@ func onlyShown(next func(*sentry.Event, *sentry.EventHint) *sentry.Event) func(*
 	}
 }
 
-func newReporter(now func() time.Time, perDay int, send func(*sentry.Event)) *reporter {
-	return &reporter{now: now, perDay: perDay, ids: map[string]bool{}, send: send}
+func newReporter(now func() time.Time, perDay, perCaller int, send func(*sentry.Event)) *reporter {
+	return &reporter{now: now, perDay: perDay, perCaller: perCaller, ids: map[string]bool{}, byCaller: map[callerKey]*caller{}, send: send}
+}
+
+// 「[Opus 5.5] callerKey is the origin and the line of code that made the Error, as the two」
+// 「[Opus 5.5] they are: an origin's name and a location may both hold a space.」
+type callerKey struct{ source, location string }
+
+func callerOfError(w wire) callerKey { return callerKey{w.Source, w.Location} }
+
+// 「[Opus 5.5] String is the caller as Sentry's tag and WithheldBy say it.」
+func (k callerKey) String() string { return k.source + " " + k.location }
+
+// 「[Opus 5.5] today starts a new UTC day's counts when the day has turned. Called with r.mu held.」
+func (r *reporter) today() {
+	if day := r.now().UTC().Format(time.DateOnly); day != r.day {
+		r.day, r.sent, r.withheld, r.ids, r.byCaller = day, 0, 0, map[string]bool{}, map[callerKey]*caller{}
+	}
 }
 
 // 「[Opus 5.5] Shown reports the Error a person was shown, as they saw it. cause is the」
@@ -106,19 +139,26 @@ func Shown(shown Error, cause error) bool {
 func (r *reporter) shown(shown Error, cause error) bool {
 	seen := shown.w
 	r.mu.Lock()
-	if day := r.now().UTC().Format(time.DateOnly); day != r.day {
-		r.day, r.sent, r.withheld, r.ids = day, 0, 0, map[string]bool{}
-	}
+	r.today()
 	if seen.ID != "" && r.ids[seen.ID] {
 		r.mu.Unlock()
 		return false
 	}
-	if r.sent >= r.perDay {
+	who := callerOfError(seen)
+	c := r.byCaller[who]
+	if c == nil {
+		c = &caller{}
+		r.byCaller[who] = c
+	}
+	if r.sent >= r.perDay || (r.perCaller > 0 && c.sent >= r.perCaller) {
 		r.withheld++
+		c.withheld++
 		r.mu.Unlock()
 		return false
 	}
 	r.sent++
+	c.sent++
+	last := r.perCaller > 0 && c.sent == r.perCaller
 	if seen.ID != "" && len(r.ids) < idsHeld {
 		r.ids[seen.ID] = true
 	}
@@ -146,6 +186,10 @@ func (r *reporter) shown(shown Error, cause error) bool {
 		event.Tags["region"] = seen.Context.Region
 	}
 	event.Tags[shownTag] = "true"
+	event.Tags["caller"] = who.String()
+	if last {
+		event.Tags[ceilingTag] = "this caller reports no more today; what it fails after this is counted, not sent"
+	}
 	if event.Contexts == nil {
 		event.Contexts = map[string]sentry.Context{}
 	}
@@ -186,6 +230,31 @@ func Withheld() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.withheld
+}
+
+// 「[Opus 5.5] WithheldBy is how many failures today's ceilings held back, by caller:」
+// 「[Opus 5.5] the origin and the line of code that made them.」
+func WithheldBy() map[string]int {
+	reportingMu.Lock()
+	r := current
+	reportingMu.Unlock()
+	if r == nil {
+		return nil
+	}
+	return r.withheldBy()
+}
+
+func (r *reporter) withheldBy() map[string]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.today()
+	held := map[string]int{}
+	for who, c := range r.byCaller {
+		if c.withheld > 0 {
+			held[who.String()] += c.withheld
+		}
+	}
+	return held
 }
 
 // 「[Opus 5.5] Flush waits up to timeout for what was reported to leave.」
