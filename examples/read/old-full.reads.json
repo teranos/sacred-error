@@ -26,6 +26,14 @@
     {
       "source": "stderr",
       "message": "line"
+    },
+    {
+      "source": "js_stack",
+      "message": "f@1"
+    },
+    {
+      "source": "requires_reload",
+      "message": "true"
     }
   ],
   "anchor": {

@@ -123,11 +123,45 @@ extension SacredError {
         if let given { return given.before }
         var lines = trace.map { Link(message: $0) }
         if let rawStderr, !rawStderr.isEmpty { lines.append(Link(source: "stderr", message: rawStderr)) }
+        if let jsStack, !jsStack.isEmpty { lines.append(Link(source: "js_stack", message: jsStack)) }
+        if !at.isEmpty, !Self.aTime(at) { lines.append(Link(source: "at", message: at)) }
+        if requiresReload, code != nil { lines.append(Link(source: "requires_reload", message: "true")) }
         return lines
     }
 
     /// 「[Opus 5.5] Each layer it crossed afterwards.」
     public var passed: [Link] { given?.passed ?? [] }
+
+    /// 「[Opus 5.5] The error in the shape of error.proto, and itself when it is in it. What the shape has」
+    /// 「[Opus 5.5] no field for stands in before.」
+    public var defined: SacredError {
+        guard given == nil else { return self }
+        var m: [String: JSONValue] = [
+            "id": .string(id), "severity": .string("SEVERITY_" + severity.rawValue.uppercased()),
+            "title": .string(title), "surface": .string(context.surface),
+        ]
+        if Self.aTime(at) { m["at"] = .string(at) }
+        if let code = code ?? (requiresReload ? Code.reload : nil) {
+            m["code"] = .object(["domain": .string(code.domain), "reason": .string(code.reason)])
+        }
+        for (name, list) in [("chain", chain), ("before", before)] where !list.isEmpty {
+            m[name] = .array(
+                list.map { link in
+                    var said: [String: JSONValue] = [:]
+                    for (name, word) in [("source", link.source), ("location", link.location), ("message", link.message)]
+                    where !word.isEmpty {
+                        said[name] = .string(word)
+                    }
+                    return .object(said)
+                })
+        }
+        for (name, word) in [("region", context.region), ("raw", raw), ("call", ffiCall)] {
+            if let word, !word.isEmpty { m[name] = .string(word) }
+        }
+        if let path { m["path"] = .string(path) }
+        if let anchor = context.anchor, anchor.x.isFinite, anchor.y.isFinite { m["anchor"] = .object(["x": .double(anchor.x), "y": .double(anchor.y)]) }
+        return (try? SacredError(.object(m))) ?? self
+    }
 
     init(_ value: JSONValue) throws {
         guard case .object(let m) = value else { throw NotTheShape(why: "not a JSON object") }
@@ -160,6 +194,7 @@ extension SacredError {
             source: chain.first.flatMap { $0.source.isEmpty ? nil : $0.source }, ffiCall: try said("call"),
             location: chain.first.flatMap { $0.location.isEmpty ? nil : $0.location }, code: code,
             path: try Self.text(m, "path"))
+        requiresReload = code == Code.reload || before.contains(Link(source: "requires_reload", message: "true"))
         given = Given(members: m, chain: chain, before: before, passed: passed)
         if let missing = unmade { throw NotTheShape(why: missing) }
     }

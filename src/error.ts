@@ -35,6 +35,8 @@ export type Code = { domain: string; reason: string }
 
 /** Whose word an A2UI error's code is. */
 export const A2UI_DOMAIN = "a2ui.org"
+/** The code of an Error a person gets past by reloading the page. */
+export const RELOAD: Code = { domain: "laye", reason: "RELOAD_REQUIRED" }
 /** Whose word an A2A reason is. */
 export const A2A_DOMAIN = "a2a-protocol.org"
 
@@ -104,7 +106,12 @@ export class SacredError {
   get location(): string | undefined { return this.#w.location }
   get js_stack(): string | undefined { return this.#w.js_stack }
   get raw_stderr(): string | undefined { return this.#w.raw_stderr }
-  get requires_reload(): boolean { return this.#w.requires_reload === true }
+  get requires_reload(): boolean {
+    if (!this.#links) return this.#w.requires_reload === true
+    const code = this.#w.code
+    if (code?.domain === RELOAD.domain && code.reason === RELOAD.reason) return true
+    return this.#links.before.some((link) => link.source === "requires_reload" && link.message === "true" && !link.location)
+  }
 
   /** Why: outermost first, root cause last. In the shape before, the why is one link. */
   get chain(): Link[] {
@@ -118,6 +125,9 @@ export class SacredError {
     if (this.#links) return this.#links.before.map((link) => ({ ...link }))
     const lines: Link[] = (this.#w.trace ?? []).map((message) => only({ message }))
     if (this.#w.raw_stderr) lines.push({ source: "stderr", message: this.#w.raw_stderr })
+    if (this.#w.js_stack) lines.push({ source: "js_stack", message: this.#w.js_stack })
+    if (this.#w.at && !aTime(this.#w.at)) lines.push({ source: "at", message: this.#w.at })
+    if (this.#w.requires_reload && this.#w.code) lines.push({ source: "requires_reload", message: "true" })
     return lines
   }
   /** Each layer it crossed afterwards. */
@@ -227,6 +237,26 @@ function readGiven(came: Record<string, unknown>): SacredError {
     given,
     links,
   )
+}
+
+/** The error in the shape of error.proto, and itself when it is in it. What the shape has no field for stands in before. */
+export function defined(error: SacredError): SacredError {
+  if (!isWire(error.toJSON())) return error
+  const given: Given = { id: error.id, severity: `SEVERITY_${error.severity.toUpperCase()}` }
+  if (aTime(error.at)) given.at = error.at
+  if (error.code) given.code = error.code
+  else if (error.requires_reload) given.code = { ...RELOAD }
+  given.title = error.title
+  given.surface = error.context.surface
+  if (error.chain.length) given.chain = error.chain
+  if (error.before.length) given.before = error.before
+  if (error.context.region) given.region = error.context.region
+  const place = error.context.anchor
+  if (place && Number.isFinite(place.x) && Number.isFinite(place.y)) given.anchor = place
+  if (error.path !== undefined) given.path = error.path
+  if (error.raw) given.raw = error.raw
+  if (error.ffi_call) given.call = error.ffi_call
+  return readGiven(given)
 }
 
 function withoutAbsent(context: Context): Context {
@@ -377,8 +407,8 @@ export type Origin = {
 // 「[Fable 5.2] the Error says so at panic severity with what was given kept in its raw.」
 // 「[Fable 5.2] An answer that is not an Error is the receiving layer's own finding, with」
 // 「[Fable 5.2] the answer whole as its raw. It never makes the other layer's Error for it.」
-/** Names the layer. */
-export function from(name: string): Origin {
+/** Names the layer. `defined` makes its Errors in the shape of error.proto; whoever it sends them to reads that shape first. */
+export function from(name: string, shape: { defined?: boolean } = {}): Origin {
   let made = 0
 
   function make(what: What, caller: string | undefined): SacredError {
@@ -420,7 +450,8 @@ export function from(name: string): Origin {
       w.severity = "panic"
       if (!w.context.surface) w.context.surface = name
     }
-    return new SacredError(MADE, w)
+    const error = new SacredError(MADE, w)
+    return shape.defined ? defined(error) : error
   }
 
   // 「[Fable 5.2] What the renderer said is the renderer's. A2UI's error has no id, time」

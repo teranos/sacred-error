@@ -239,6 +239,31 @@ decodeBefore =
                                     stderr_ ->
                                         [ Link "stderr" "" stderr_ ]
                                )
+                            ++ List.filter (.message >> (/=) "")
+                                [ Link "js_stack" "" (Maybe.withDefault "" e.jsStack)
+                                , Link "at"
+                                    ""
+                                    (if isTime e.at then
+                                        ""
+
+                                     else
+                                        e.at
+                                    )
+                                , Link "requires_reload"
+                                    ""
+                                    (if e.requiresReload && e.code /= Nothing then
+                                        "true"
+
+                                     else
+                                        ""
+                                    )
+                                ]
+                    , code =
+                        if e.requiresReload && e.code == Nothing then
+                            Just reload
+
+                        else
+                            e.code
                 }
             )
 
@@ -282,6 +307,7 @@ decodeDefined =
                     |> with (D.succeed l.chain)
                     |> with (D.succeed l.before)
                     |> with (D.succeed l.passed)
+                    |> D.map (\e -> { e | requiresReload = e.code == Just reload || List.member (Link "requires_reload" "" "true") e.before })
             )
 
 
@@ -336,6 +362,13 @@ filled =
                 else
                     D.succeed s
             )
+
+
+{-| The code of an Error a person gets past by reloading the page.
+-}
+reload : Code
+reload =
+    Code "laye" "RELOAD_REQUIRED"
 
 
 decodeCode : D.Decoder Code

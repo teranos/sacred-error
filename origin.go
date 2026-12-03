@@ -26,11 +26,20 @@ type Origin struct {
 	name string
 	made atomic.Uint64
 	now  func() time.Time
+	// 「[Opus 5.5] defined is whether what it makes is in the shape of error.proto. Off, as From names it.」
+	defined bool
 }
 
 // 「[Fable 5.2] From names the layer.」
 func From(name string) *Origin {
 	return &Origin{name: name, now: time.Now}
+}
+
+// 「[Opus 5.5] Defined is o, making its Errors in the shape of error.proto from here on. Whoever」
+// 「[Opus 5.5] it sends them to reads that shape first.」
+func (o *Origin) Defined() *Origin {
+	o.defined = true
+	return o
 }
 
 // 「[Fable 5.2] What is what the layer where it broke knows, and only that.」
@@ -101,6 +110,9 @@ func (o *Origin) make(what What, location string) Error {
 		if w.Context.Surface == "" {
 			w.Context.Surface = o.name
 		}
+	}
+	if o.defined {
+		return Error{w: w}.Defined()
 	}
 	return Error{w: w}
 }

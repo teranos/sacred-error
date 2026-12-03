@@ -43,6 +43,9 @@ public struct Code: Codable, Equatable, Sendable {
     public var domain: String
     public var reason: String
 
+    /// 「[Opus 5.5] The code of an Error a person gets past by reloading the page.」
+    public static let reload = Code(domain: "laye", reason: "RELOAD_REQUIRED")
+
     public init(domain: String, reason: String) {
         self.domain = domain
         self.reason = reason
