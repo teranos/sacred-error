@@ -64,6 +64,10 @@ type Context struct {
 // 「[Fable 5.2] one line and is the only change an Error takes after it is made.」
 type Error struct {
 	w wire
+	// 「[Opus 5.5] given is the members of an Error that arrived in the shape of error.proto, nil for any other.」
+	// 「[Opus 5.5] It is never written to: a change is made on a copy.」
+	given map[string]json.RawMessage
+	links links
 }
 
 // 「[Fable 5.2] wire is the Error as it crosses, the same JSON every half reads and writes.」
@@ -90,13 +94,9 @@ type wire struct {
 func (e Error) ID() string           { return e.w.ID }
 func (e Error) Severity() Severity   { return e.w.Severity }
 func (e Error) Title() string        { return e.w.Title }
-func (e Error) Why() string          { return e.w.Why }
-func (e Error) Trace() []string      { return append([]string(nil), e.w.Trace...) }
 func (e Error) Raw() string          { return e.w.Raw }
 func (e Error) At() string           { return e.w.At }
-func (e Error) Source() string       { return e.w.Source }
 func (e Error) FFICall() string      { return e.w.FFICall }
-func (e Error) Location() string     { return e.w.Location }
 func (e Error) JSStack() string      { return e.w.JSStack }
 func (e Error) RawStderr() string    { return e.w.RawStderr }
 func (e Error) RequiresReload() bool { return e.w.RequiresReload }
@@ -146,13 +146,13 @@ func (e Error) Code() (Code, bool) {
 func (e Error) Error() string {
 	var b strings.Builder
 	b.WriteString(e.w.Title)
-	if e.w.Why != "" {
+	if why := e.Why(); why != "" {
 		b.WriteString(" (")
-		if e.w.Source != "" {
-			b.WriteString(e.w.Source)
+		if source := e.Source(); source != "" {
+			b.WriteString(source)
 			b.WriteString(" said: ")
 		}
-		b.WriteString(e.w.Why)
+		b.WriteString(why)
 		b.WriteString(")")
 	}
 	if e.w.FFICall != "" {
@@ -174,6 +174,9 @@ func (e Error) MarshalJSON() ([]byte, error) {
 	if why := e.w.unmade(); why != "" {
 		return nil, Newf("this is not an Error an Origin made or received: %s", why)
 	}
+	if e.given != nil {
+		return json.Marshal(e.given)
+	}
 	return json.Marshal(e.w)
 }
 
@@ -190,6 +193,11 @@ func (e *Error) UnmarshalJSON(b []byte) error {
 	if present == nil {
 		return New("not a JSON object")
 	}
+	if _, old := present["context"]; !old {
+		if _, defined := present["surface"]; defined {
+			return e.readDefined(b, present)
+		}
+	}
 	for _, field := range []string{"id", "severity", "context", "title", "why", "at"} {
 		if _, there := present[field]; !there {
 			return Newf("%s is missing", field)
@@ -197,7 +205,7 @@ func (e *Error) UnmarshalJSON(b []byte) error {
 	}
 	// 「[Fable 5.2] Go's decoder keeps the last of a member that is there twice, and a」
 	// 「[Fable 5.2] reader that took it would say what one of the two did not.」
-	if twice := repeated(b); twice != "" {
+	if twice := repeated(b, read, inside); twice != "" {
 		return Newf("%s is there twice", twice)
 	}
 
@@ -281,7 +289,7 @@ func (e *Error) UnmarshalJSON(b []byte) error {
 	if why := w.unmade(); why != "" {
 		return New(why)
 	}
-	e.w = w
+	*e = Error{w: w}
 	return nil
 }
 
@@ -334,7 +342,7 @@ var (
 
 // 「[Fable 5.2] repeated is the first member this package reads that is in its object」
 // 「[Fable 5.2] twice, or empty. A member it does not read may repeat: it is not read.」
-func repeated(b []byte) string {
+func repeated(b []byte, read map[string][]string, inside map[string]map[string]string) string {
 	type frame struct {
 		object  string // which object of read this is, or "?" for one this package does not read
 		list    bool
@@ -387,7 +395,9 @@ func repeated(b []byte) string {
 			switch {
 			case in == nil:
 				object = ""
-			case !in.list && token.(json.Delim) == '{':
+			case in.list:
+				object = in.object
+			default:
 				if child, reads := inside[in.object][in.key]; reads {
 					object = child
 				}

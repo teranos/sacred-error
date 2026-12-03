@@ -1,0 +1,10 @@
+{
+  "id": "a-1",
+  "severity": "warning",
+  "context": {
+    "surface": "editor"
+  },
+  "title": "the page was not saved",
+  "why": "",
+  "at": ""
+}

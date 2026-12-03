@@ -58,16 +58,30 @@ export type Wire = {
   requires_reload?: boolean
 }
 
+/** One thing said, by whom, and from which line of code. */
+export type Link = { source?: string; location?: string; message?: string }
+
+/** An Error in the shape of proto/sacred/error/v1/error.proto, as it came. */
+export type Given = { [member: string]: unknown }
+
+type Links = { chain: Link[]; before: Link[]; passed: Link[] }
+
 const MADE: unique symbol = Symbol("made by sacred-error")
 
 /** One failure, whole. Read through its fields; written by nothing outside this module. */
 export class SacredError {
   readonly #w: Wire
+  // 「[Opus 5.5] An Error that arrived in the shape of error.proto leaves as it came: a member this」
+  // 「[Opus 5.5] module does not read yet is still there. The wire beside it is how it reads.」
+  readonly #given?: Given
+  readonly #links?: Links
 
   /** Not for callers: an Error comes from `make`, `receive`, `decode` or `pass`. */
-  constructor(made: typeof MADE, w: Wire) {
+  constructor(made: typeof MADE, w: Wire, given?: Given, links?: Links) {
     if (made !== MADE) throw new NotAnError("a SacredError is made by an origin or received, not constructed")
     this.#w = w
+    this.#given = given
+    this.#links = links
   }
 
   get id(): string { return this.#w.id }
@@ -92,8 +106,26 @@ export class SacredError {
   get raw_stderr(): string | undefined { return this.#w.raw_stderr }
   get requires_reload(): boolean { return this.#w.requires_reload === true }
 
-  /** As it crosses. What is absent stays absent. */
-  toJSON(): Wire {
+  /** Why: outermost first, root cause last. In the shape before, the why is one link. */
+  get chain(): Link[] {
+    if (this.#links) return this.#links.chain.map((link) => ({ ...link }))
+    const { source, location, why } = this.#w
+    const link = only({ source, location, message: why })
+    return Object.keys(link).length ? [link] : []
+  }
+  /** What led up to it. The shape before does not say which of its trace came afterwards, so all of it is here. */
+  get before(): Link[] {
+    if (this.#links) return this.#links.before.map((link) => ({ ...link }))
+    const lines: Link[] = (this.#w.trace ?? []).map((message) => only({ message }))
+    if (this.#w.raw_stderr) lines.push({ source: "stderr", message: this.#w.raw_stderr })
+    return lines
+  }
+  /** Each layer it crossed afterwards. */
+  get passed(): Link[] { return (this.#links?.passed ?? []).map((link) => ({ ...link })) }
+
+  /** As it crosses, in the shape it arrived in. What is absent stays absent. */
+  toJSON(): Wire | Given {
+    if (this.#given) return structuredClone(this.#given)
     const out: Record<string, unknown> = {}
     for (const [field, value] of Object.entries(this.#w)) {
       if (value === undefined || value === false) continue
@@ -102,6 +134,99 @@ export class SacredError {
     }
     return out as Wire
   }
+}
+
+function only(link: Link): Link {
+  const out: Link = {}
+  if (link.source) out.source = link.source
+  if (link.location) out.location = link.location
+  if (link.message) out.message = link.message
+  return out
+}
+
+const PROTO_SEVERITIES = new Map<string, Severity>([
+  ["SEVERITY_INFO", "info"],
+  ["SEVERITY_WARN", "warn"],
+  ["SEVERITY_ERROR", "error"],
+  ["SEVERITY_PANIC", "panic"],
+])
+
+function object(from: unknown, what: string): Record<string, unknown> {
+  if (typeof from !== "object" || from === null || Array.isArray(from)) throw new NotAnError(`${what} is not an object`)
+  return from as Record<string, unknown>
+}
+
+function linksOf(from: Record<string, unknown>, field: string): Link[] {
+  const list = from[field] ?? []
+  if (!Array.isArray(list)) throw new NotAnError(`${field} is no list of links`)
+  return list.map((one) => {
+    const link = object(one, `what ${field} holds`)
+    return only({ source: optionalStr(link, "source"), location: optionalStr(link, "location"), message: optionalStr(link, "message") })
+  })
+}
+
+function axis(from: Record<string, unknown>, name: string): number {
+  const value = from[name] ?? 0
+  if (typeof value !== "number" || !Number.isFinite(value)) throw new NotAnError("anchor needs numeric x and y")
+  return value
+}
+
+/** A time as RFC 3339 writes one. */
+function aTime(s: string): boolean {
+  const digit = (k: number) => s[k] !== undefined && s[k] >= "0" && s[k] <= "9"
+  const two = (k: number) => Number(s.slice(k, k + 2))
+  const shape = "0000-00-00T00:00:00"
+  for (let k = 0; k < shape.length; k++) if (shape[k] === "0" ? !digit(k) : s[k] !== shape[k]) return false
+  const year = Number(s.slice(0, 4))
+  const month = two(5)
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const most = [0, 31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month]
+  if (!most || two(8) < 1 || two(8) > most || two(11) > 23 || two(14) > 59 || two(17) > 59) return false
+  let k = shape.length
+  if (s[k] === ".") {
+    const start = ++k
+    while (digit(k)) k++
+    if (k === start) return false
+  }
+  if (s[k] === "Z") return k + 1 === s.length
+  if ((s[k] !== "+" && s[k] !== "-") || s.length !== k + 6 || s[k + 3] !== ":") return false
+  return [1, 2, 4, 5].every((d) => digit(k + d)) && two(k + 1) <= 23 && two(k + 4) <= 59
+}
+
+/** Reads the shape of error.proto. */
+function readGiven(came: Record<string, unknown>): SacredError {
+  const given = structuredClone(came)
+  const severity = PROTO_SEVERITIES.get(str(given, "severity"))
+  if (!severity) throw new NotAnError("it has no severity")
+  const at = optionalStr(given, "at")
+  if (at !== undefined && !aTime(at)) throw new NotAnError("at is not a time")
+  const links: Links = { chain: linksOf(given, "chain"), before: linksOf(given, "before"), passed: linksOf(given, "passed") }
+  const place = given.anchor === undefined || given.anchor === null ? undefined : object(given.anchor, "anchor")
+  const words = [...links.before, ...links.passed].map((link) => link.message ?? "")
+  return new SacredError(
+    MADE,
+    {
+      id: said(given, "id"),
+      severity,
+      context: {
+        surface: said(given, "surface"),
+        region: optionalStr(given, "region") || undefined,
+        anchor: place && { x: axis(place, "x"), y: axis(place, "y") },
+      },
+      title: said(given, "title"),
+      why: links.chain.map((link) => link.message ?? "").join(": "),
+      code: code(given.code),
+      path: optionalStr(given, "path"),
+      trace: words.length ? words : undefined,
+      raw: optionalStr(given, "raw") || undefined,
+      at: at ?? "",
+      source: links.chain[0]?.source,
+      ffi_call: optionalStr(given, "call") || undefined,
+      location: links.chain[0]?.location,
+    },
+    given,
+    links,
+  )
 }
 
 function withoutAbsent(context: Context): Context {
@@ -165,6 +290,8 @@ export function decode(payload: unknown): SacredError {
     throw new NotAnError(`payload is ${payload === null ? "null" : typeof payload}`)
   }
   const raw = payload as Record<string, unknown>
+
+  if (!("context" in raw) && "surface" in raw) return readGiven(raw)
 
   const severity = str(raw, "severity")
   if (!SEVERITIES.includes(severity)) {
@@ -423,25 +550,35 @@ export function from(name: string): Origin {
 }
 
 /** The frame that called into this module, as the engine wrote it. */
-function callerOf(): string | undefined {
-  const frame = new Error().stack?.split("\n")[3]?.trim()
+function callerOf(depth = 3): string | undefined {
+  const frame = new Error().stack?.split("\n")[depth]?.trim()
   return frame ? frame.replace(/^at /, "") : undefined
 }
 
 // "each step in the thread should only say their thing, nothing more"
 // 「[Opus 5.5] A hop never makes a new Error out of one it received: it passes the same」
 // 「[Opus 5.5] Error on and adds one line to its trace, saying only what that hop did.」
+function isWire(came: Wire | Given): came is Wire {
+  return "context" in came
+}
+
 /** The error as it came, with `hop` added to its trace. Nothing else of it changes. */
 export function pass(error: SacredError, hop: string): SacredError {
-  const w = error.toJSON()
-  return new SacredError(MADE, { ...w, trace: [...(w.trace ?? []), hop] })
+  const came = error.toJSON()
+  if (!isWire(came)) {
+    const location = callerOf(3)
+    const passed = Array.isArray(came.passed) ? came.passed : []
+    return readGiven({ ...came, passed: [...passed, { ...(location ? { location } : {}), message: hop }] })
+  }
+  return new SacredError(MADE, { ...came, trace: [...(came.trace ?? []), hop] })
 }
 
 // 「[Fable 5.2] Where the cursor was is what only the surface that took the click knows.」
 /** The error as it came, placed at the cursor, when it carries no cursor yet. */
 export function anchored(error: SacredError, at: Anchor): SacredError {
+  if (error.context.anchor) return error
   const w = error.toJSON()
-  if (w.context.anchor) return error
+  if (!isWire(w)) return readGiven({ ...w, anchor: { ...at } })
   return new SacredError(MADE, { ...w, context: { ...w.context, anchor: { ...at } } })
 }
 

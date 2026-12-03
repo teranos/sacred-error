@@ -1,0 +1,38 @@
+{
+  "id": "o-1",
+  "severity": "SEVERITY_PANIC",
+  "at": "2026-12-03T10:00:00Z",
+  "code": {
+    "domain": "d",
+    "reason": "R"
+  },
+  "title": "not painted",
+  "surface": "painter",
+  "region": "write",
+  "chain": [
+    {
+      "source": "duckdb",
+      "location": "x.rs:3",
+      "message": "disk: full"
+    }
+  ],
+  "before": [
+    {
+      "message": "opened"
+    },
+    {
+      "message": "passed on"
+    },
+    {
+      "source": "stderr",
+      "message": "line"
+    }
+  ],
+  "anchor": {
+    "x": 1,
+    "y": 2
+  },
+  "path": "/a/0",
+  "raw": "{}",
+  "call": "put"
+}

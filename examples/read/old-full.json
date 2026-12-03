@@ -1,0 +1,31 @@
+{
+  "id": "o-1",
+  "severity": "panic",
+  "context": {
+    "surface": "painter",
+    "region": "write",
+    "anchor": {
+      "x": 1,
+      "y": 2
+    }
+  },
+  "title": "not painted",
+  "why": "disk: full",
+  "code": {
+    "domain": "d",
+    "reason": "R"
+  },
+  "path": "/a/0",
+  "trace": [
+    "opened",
+    "passed on"
+  ],
+  "raw": "{}",
+  "at": "2026-12-03T10:00:00Z",
+  "source": "duckdb",
+  "ffi_call": "put",
+  "location": "x.rs:3",
+  "raw_stderr": "line",
+  "js_stack": "f@1",
+  "requires_reload": true
+}

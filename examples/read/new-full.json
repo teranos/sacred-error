@@ -1,0 +1,42 @@
+{
+  "id": "qntx-1",
+  "severity": "SEVERITY_ERROR",
+  "at": "2026-12-03T10:00:00.5Z",
+  "code": {
+    "domain": "a2a-protocol.org",
+    "reason": "TASK_NOT_FOUND"
+  },
+  "title": "the phone was not told",
+  "surface": "island",
+  "region": "press",
+  "chain": [
+    {
+      "source": "qntx",
+      "location": "server/phones.go:212",
+      "message": "could not tell the phone"
+    },
+    {
+      "source": "net/http",
+      "message": "connection refused — “é”"
+    }
+  ],
+  "before": [
+    {
+      "message": "a press came in"
+    }
+  ],
+  "passed": [
+    {
+      "source": "laye",
+      "location": "lib.rs:9",
+      "message": "handed on"
+    }
+  ],
+  "anchor": {
+    "x": 40.5,
+    "y": -3
+  },
+  "path": "",
+  "raw": "{\"a\":1}\n",
+  "call": "tell"
+}

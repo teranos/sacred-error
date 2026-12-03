@@ -8,6 +8,9 @@ package sacred
 
 // 「[Opus 5.5] Pass is e as it came, with hop added to its trace. Nothing else of e changes.」
 func Pass(e Error, hop string) Error {
+	if e.given != nil {
+		return e.passedBy(Link{Location: callerOf(2), Message: hop})
+	}
 	trace := make([]string, 0, len(e.w.Trace)+1)
 	trace = append(trace, e.w.Trace...)
 	e.w.Trace = append(trace, hop)
@@ -18,6 +21,9 @@ func Pass(e Error, hop string) Error {
 // 「[Fable 5.2] yet: what only the surface that took the click knows.」
 func Anchored(e Error, at Anchor) Error {
 	if e.w.Context.Anchor == nil {
+		if e.given != nil {
+			return e.with("anchor", at, func(to *Error) { to.w.Context.Anchor = &at })
+		}
 		e.w.Context.Anchor = &at
 	}
 	return e

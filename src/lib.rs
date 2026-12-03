@@ -21,11 +21,15 @@ use serde::{Deserialize, Serialize};
 /// 「[Fable 5.2] identity, `context` where it happened, `title` what did not happen,」
 /// 「[Fable 5.2] `why` what was said of it, `trace` what led up to it and then each hop」
 /// 「[Fable 5.2] it passed through, `raw` the payload that failed, whole.」
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "Wire", into = "Wire")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Error {
     w: Wire,
+    /// 「[Opus 5.5] Of an Error that arrived in the shape of error.proto; `w` is how it reads.」
+    given: Option<Box<given::Given>>,
 }
+
+mod given;
+pub use given::Link;
 
 /// 「[Fable 5.2] The Error as it crosses.」
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,23 +78,6 @@ impl Wire {
         } else {
             None
         }
-    }
-}
-
-impl TryFrom<Wire> for Error {
-    type Error = &'static str;
-
-    fn try_from(w: Wire) -> Result<Self, &'static str> {
-        match w.unmade() {
-            Some(why) => Err(why),
-            None => Ok(Self { w }),
-        }
-    }
-}
-
-impl From<Error> for Wire {
-    fn from(e: Error) -> Self {
-        e.w
     }
 }
 
@@ -168,7 +155,11 @@ impl Error {
     // 「[Opus 5.5] Error on and adds one line to its trace, saying only what that hop did.」
     /// 「[Opus 5.5] The error as it came, with `hop` added to its trace. Nothing else changes.」
     #[must_use]
+    #[track_caller]
     pub fn pass(mut self, hop: impl Into<String>) -> Self {
+        if self.given.is_some() {
+            return self.hopped(std::panic::Location::caller(), hop.into());
+        }
         self.w.trace.push(hop.into());
         self
     }
@@ -179,6 +170,7 @@ impl Error {
     pub fn anchored(mut self, at: Anchor) -> Self {
         if self.w.context.anchor.is_none() {
             self.w.context.anchor = Some(at);
+            self.place(at);
         }
         self
     }
@@ -300,7 +292,7 @@ impl Origin {
                 w.context.surface = self.name.to_string();
             }
         }
-        Error { w }
+        Error { w, given: None }
     }
 
     /// 「[Fable 5.2] What the layer this one asked answered with, when it failed. The」
