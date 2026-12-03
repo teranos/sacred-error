@@ -1,0 +1,83 @@
+// 「[Opus 5.5] A page's errors leave here and nowhere else: the DSN is handed to report, the client is」
+// 「[Opus 5.5] made here, and the page holds neither. The page's log lines, metrics and traces leave on」
+// 「[Opus 5.5] the same client.」
+
+import * as Sentry from "@sentry/browser"
+import type { SacredError, Severity } from "./error"
+
+/** 「[Opus 5.5] How a page reports. An empty dsn reports nothing.」 */
+export type Reporting = {
+  dsn: string
+  release: string
+  environment: string
+  /** 「[Opus 5.5] Whether a trace is kept; none given, no trace is made.」 */
+  sampleTrace?: () => boolean
+  /** 「[Opus 5.5] Takes the place of sending, for a test.」 */
+  transport?: Sentry.BrowserOptions["transport"]
+}
+
+/** 「[Opus 5.5] Starts the client. It says whether anything leaves.」 */
+export function report(r: Reporting): boolean {
+  const dsn = r.dsn.trim()
+  if (!dsn) {
+    // 「[Opus 5.5] A client started before is ended: an empty dsn reports nothing.」
+    Sentry.getCurrentScope().setClient(undefined)
+    return false
+  }
+  const sample = r.sampleTrace
+  Sentry.init({
+    dsn,
+    release: r.release,
+    environment: r.environment,
+    sendDefaultPii: false,
+    // 「[Opus 5.5] Deep enough that an Error leaves whole, its anchor with it.」
+    normalizeDepth: 6,
+    ...(r.transport ? { transport: r.transport } : {}),
+    ...(sample
+      ? {
+          integrations: [Sentry.browserTracingIntegration({ enableLongAnimationFrame: true })],
+          tracesSampler: (context) => context.parentSampled ?? sample(),
+        }
+      : {}),
+  })
+  return true
+}
+
+const LEVEL: Record<Severity, Sentry.SeverityLevel> = { info: "info", warn: "warning", error: "error", panic: "fatal" }
+
+/** 「[Opus 5.5] Reports the Error a person was shown, whole.」 */
+export function shown(error: SacredError): void {
+  const { surface, region } = error.context
+  Sentry.captureMessage(error.title, {
+    level: LEVEL[error.severity],
+    tags: { error_id: error.id, surface, ...(region ? { region } : {}), "sacred.shown": "true" },
+    fingerprint: [surface, region ?? "", error.title],
+    contexts: { sacred_error: error.toJSON() as unknown as Record<string, unknown> },
+  })
+}
+
+/** 「[Opus 5.5] Reports a failure that is not yet an Error: what was thrown, or the words said of it.」 */
+export function failed(what: Error | string, context: string, extra: Record<string, unknown>): void {
+  if (typeof what === "string") Sentry.captureMessage(what, { tags: { context }, extra, level: "error" })
+  else Sentry.captureException(what, { tags: { context }, extra })
+}
+
+export type Attributes = Record<string, string | number | boolean>
+
+/** 「[Opus 5.5] One log line, leaving.」 */
+export function line(level: "info" | "warn" | "error", message: string, attributes: Attributes): void {
+  Sentry.logger[level](message, attributes)
+}
+
+/** 「[Opus 5.5] What is measured, leaving.」 */
+export const measured = {
+  count: (name: string, value: number, unit: string | undefined, attributes: Attributes): void =>
+    Sentry.metrics.count(name, value, { ...(unit ? { unit } : {}), attributes }),
+  distribution: (name: string, value: number, unit: string, attributes: Attributes): void =>
+    Sentry.metrics.distribution(name, value, { unit, attributes }),
+}
+
+/** 「[Opus 5.5] Waits for what was reported to leave.」 */
+export function flush(ms: number): Promise<boolean> {
+  return Promise.resolve(Sentry.flush(ms))
+}

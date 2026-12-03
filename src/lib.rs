@@ -10,6 +10,9 @@
 //! 「[Fable 5.2] and [`Error::pass`] one on with its line. No layer writes a field of」
 //! 「[Fable 5.2] another layer's Error, because no layer writes a field at all.」
 
+#[cfg(feature = "report")]
+pub mod report;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};

@@ -13,3 +13,4 @@ node_modules/
 # wherever someone opens a folder.
 .DS_Store
 .build/
+Package.resolved

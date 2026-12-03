@@ -7,13 +7,31 @@
   "type": "module",
   "exports": {
     ".": "./src/error.ts",
-    "./element": "./src/element.ts"
+    "./element": "./src/element.ts",
+    "./report": "./src/report.ts",
+    "./cloudflare": "./src/cloudflare.ts"
   },
   "files": [
     "src/error.ts",
-    "src/element.ts"
+    "src/element.ts",
+    "src/report.ts",
+    "src/cloudflare.ts"
   ],
   "devDependencies": {
-    "happy-dom": "20.0.11"
+    "happy-dom": "20.0.11",
+    "@sentry/browser": "10.73.0",
+    "@sentry/cloudflare": "11.16.0"
+  },
+  "peerDependencies": {
+    "@sentry/browser": "10.73.0",
+    "@sentry/cloudflare": "11.16.0"
+  },
+  "peerDependenciesMeta": {
+    "@sentry/browser": {
+      "optional": true
+    },
+    "@sentry/cloudflare": {
+      "optional": true
+    }
   }
 }

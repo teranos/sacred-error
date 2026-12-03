@@ -7,11 +7,12 @@ package sacred
 // 「[Opus 5.5] An error in Sentry is the Error a person was shown, as they saw it: its title,」
 // 「[Opus 5.5] its why, where on the surface, and the trace leading up to it. It is reported」
 // 「[Opus 5.5] here and nowhere else: once by its id, within its caller's ceiling and this」
-// 「[Opus 5.5] binary's own budget for the day. The binary's Sentry client is started here, with the rest」
-// 「[Opus 5.5] of its options as the binary gives them, and an error event that did not come」
+// 「[Opus 5.5] binary's own budget for the day. The binary's Sentry client is made here, and an」
+// 「[Opus 5.5] error event that did not come」
 // 「[Opus 5.5] through Shown is not sent. A binary past its budget spends no other's.」
 
 import (
+	"net/http"
 	"sync"
 	"time"
 
@@ -21,9 +22,20 @@ import (
 
 // 「[Opus 5.5] Reporting is how a binary reports what a person was shown.」
 type Reporting struct {
-	// 「[Opus 5.5] Client is the binary's Sentry options: where to, as what release, and」
-	// 「[Opus 5.5] whatever else it sends. Its BeforeSend is kept, after this package's.」
-	Client sentry.ClientOptions
+	// 「[Opus 5.5] DSN is where errors are sent. It is handed here and held nowhere else: the」
+	// 「[Opus 5.5] client is made in this package. Empty reports nothing.」
+	DSN string
+	// 「[Opus 5.5] What the binary says of itself on everything it sends.」
+	Environment, Release, ServerName string
+	// 「[Opus 5.5] Logs and TracesSampleRate are what else leaves on the same client.」
+	Logs             bool
+	TracesSampleRate float64
+	// 「[Opus 5.5] Debug prints what the client does to stderr.」
+	Debug bool
+	// 「[Opus 5.5] HTTP reads every answer the client is given; nil is its own.」
+	HTTP http.RoundTripper
+	// 「[Opus 5.5] Transport takes the place of sending, for a test; nil sends.」
+	Transport sentry.Transport
 	// 「[Opus 5.5] PerDay is how many failures this binary reports in one UTC day.」
 	PerDay int
 	// "why isnt the idea landing that sacred should own policy with regards to how many errors we send to sentry as a ceiling per caller ?"
@@ -71,12 +83,10 @@ var (
 // 「[Opus 5.5] through Shown is dropped before it leaves; what else the binary sends is as」
 // 「[Opus 5.5] its options say.」
 func Report(r Reporting) error {
-	if r.Client.Dsn == "" {
+	if r.DSN == "" {
 		return nil
 	}
-	options := r.Client
-	options.BeforeSend = onlyShown(r.Client.BeforeSend)
-	if err := sentry.Init(options); err != nil {
+	if err := sentry.Init(r.client()); err != nil {
 		return Wrap(err, "sentry did not start")
 	}
 	reportingMu.Lock()
@@ -85,17 +95,32 @@ func Report(r Reporting) error {
 	return nil
 }
 
-// 「[Opus 5.5] onlyShown lets an error event leave only when Shown made it.」
-func onlyShown(next func(*sentry.Event, *sentry.EventHint) *sentry.Event) func(*sentry.Event, *sentry.EventHint) *sentry.Event {
-	return func(event *sentry.Event, hint *sentry.EventHint) *sentry.Event {
-		if event.Tags[shownTag] != "true" {
-			return nil
-		}
-		if next != nil {
-			return next(event, hint)
-		}
-		return event
+// 「[Opus 5.5] client is the Sentry options this package starts its client with.」
+func (r Reporting) client() sentry.ClientOptions {
+	return sentry.ClientOptions{
+		Dsn:         r.DSN,
+		Environment: r.Environment,
+		Release:     r.Release,
+		ServerName:  r.ServerName,
+		Debug:       r.Debug,
+		EnableLogs:  r.Logs,
+		// 「[Opus 5.5] The SDK reads the two apart: a rate with no EnableTracing sends nothing.」
+		EnableTracing:    r.TracesSampleRate > 0,
+		TracesSampleRate: r.TracesSampleRate,
+		AttachStacktrace: true,
+		SendDefaultPII:   false,
+		HTTPTransport:    r.HTTP,
+		Transport:        r.Transport,
+		BeforeSend:       onlyShown,
 	}
+}
+
+// 「[Opus 5.5] onlyShown lets an error event leave only when Shown made it.」
+func onlyShown(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
+	if event.Tags[shownTag] != "true" {
+		return nil
+	}
+	return event
 }
 
 func newReporter(now func() time.Time, perDay, perCaller int, send func(*sentry.Event)) *reporter {

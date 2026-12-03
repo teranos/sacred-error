@@ -23,7 +23,7 @@ across every layer (Elm decode failures, JS catches, an FFI envelope's
 `src/lib.rs` in this repository is the same value in Rust, and the tests
 either side are what keep them agreeing.
 
-The contract, from `ERROR.md`:
+The contract:
 
   - **One type, one render.** Every layer that emits a failure
     produces an `Error`. Every surface that displays a failure goes
@@ -32,7 +32,7 @@ The contract, from `ERROR.md`:
     style block anchored at the surface where the failure happened —
     `context.surface` + `context.region`. NOT a side drawer.
   - **Dark red background, monospace, severity ribbon, structured
-    content.** See `ERROR.md` § Visual contract for the full spec.
+    content.**
 
 The Error type carries all the context the developer needs to act on
 the failure without opening browser devtools:
@@ -121,7 +121,7 @@ type alias Context =
 
 {-| Pixel position the overlay anchors at, captured from
 `MouseEvent.clientX/clientY` at the moment the failing action fired.
-Developer mental model from ERROR.md § Visual contract: *"I click on
+Developer mental model: *"I click on
 something, it doesn't work, error right there where my cursor is."*
 The Error opens AT this position rather than at the surface's
 bounding box, so the read is local to the interaction.
@@ -337,7 +337,7 @@ type alias ViewConfig msg =
 
 
 {-| Canonical render — a classic-OS-style window overlay anchored at
-the failing interaction. Per `ERROR.md` § Visual contract:
+the failing interaction:
 
   - Titlebar at top, severity-tinted, with the failure label.
   - Square close button (×) pinned to the upper-right corner.
@@ -347,7 +347,7 @@ the failing interaction. Per `ERROR.md` § Visual contract:
     clamping; off-screen overflow recovered via drag.
 
 `onDismiss` wires the close button. `onDragStart` wires the titlebar
-mousedown for drag. Per ERROR.md Slice 6: dismissal is a state
+mousedown for drag. Dismissal is a state
 transition on the same DOM element, not destroy + reconstruct.
 -}
 view : ViewConfig msg -> Error -> Html msg
@@ -627,7 +627,7 @@ is the entry point every consumer should call — it owns:
     sacred-errors "land in front of the user" axiom.
   - Per-error drag-overrides (`positions`).
   - `Html.Keyed` identity so the same Error.id maps to the same DOM
-    node across re-renders (per `ERROR.md` Slice 6 bijectivity).
+    node across re-renders.
 -}
 viewList : ListConfig msg -> List Error -> Html msg
 viewList cfg errors =
@@ -1009,7 +1009,7 @@ errorCss =
 
     /* Build/commit watermark — tiny muted footer at the bottom
        edge so every error carries the build context that produced
-       it. Per ERROR.md developer mental model. */
+       it. */
     .tsot-error-buildfooter {
       padding: 0.15rem 0.7rem 0.25rem;
       color: #555;

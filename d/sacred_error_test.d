@@ -7,6 +7,7 @@ import core.stdc.locale : LC_ALL, setlocale;
 import core.stdc.stdio : printf;
 import core.stdc.stdlib : free;
 import sacred_error;
+import sacred_report : readDsn;
 
 @nogc nothrow:
 
@@ -331,8 +332,30 @@ void aNumberIsReadAndWrittenInNoLocale()
         printf("no locale with a decimal comma on this host: read and written in C only\n");
 }
 
+/// 「[Opus 5.5] A DSN is read whole or not at all, and says where to post and how an envelope opens.」
+void aDsnSaysWhereToPost()
+{
+    char[64] dsn = void;
+    size_t n;
+    foreach (part; 0 .. 3)
+        foreach (c; part == 0 ? "https://key" : part == 1 ? "\x40" : "sentry.invalid/42")
+            dsn[n++] = c;
+    auto d = readDsn(dsn[0 .. n]);
+    assert(d.ok, "a DSN was not read");
+    char[128] into = void;
+    assert(eq(into[0 .. d.url(into[])], "https://sentry.invalid/api/42/envelope/"));
+    auto h = into[0 .. d.header(into[])];
+    assert(holds(h, dsn[0 .. n]) && h[$ - 1] == '\n', "the DSN is not on the opening line");
+    assert(d.url(into[0 .. 5]) == 0, "an address was cut");
+    static immutable string[5] no = ["", "sentry.invalid/42", "https://sentry.invalid/42", "https://key", "https://k\"\x40h/1"];
+    foreach (text; no)
+        assert(!readDsn(text).ok, "what is no DSN was read as one");
+    static assert(!readDsn("").ok);
+}
+
 extern (C) int main()
 {
+    aDsnSaysWhereToPost();
     whatIsReceivedIsWhatIsPassedOn();
     anAnswerThatIsNoErrorIsThisLayersFinding();
     anAnswerThatIsNotTextIsKeptWhole();
@@ -344,6 +367,6 @@ extern (C) int main()
     whatIsWrittenIsWhatIsRead();
     whatTheReaderRefusesAndKeeps();
     aNumberIsReadAndWrittenInNoLocale();
-    printf("11 passed\n");
+    printf("12 passed\n");
     return 0;
 }
