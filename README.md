@@ -14,7 +14,7 @@ in Svelte, in Elm, and in a plain page, so a failure looks the same wherever
 it surfaces — which is the half of the axiom that a shared type alone does
 not buy.
 
-[`ERROR.md`](ERROR.md) is the axiom.
+「[Opus 5.5] [`ERROR.md`](ERROR.md) is the axiom.」
 
 ## Taking it
 
