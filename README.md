@@ -14,8 +14,7 @@ in Svelte, in Elm, and in a plain page, so a failure looks the same wherever
 it surfaces — which is the half of the axiom that a shared type alone does
 not buy.
 
-[`ERROR.md`](ERROR.md) is the axiom — what it forbids, what it requires, and
-what the render looks like, including where the overlay opens.
+「[Opus 5.5] [`ERROR.md`](ERROR.md) is the axiom.」
 
 ## Taking it
 
@@ -60,7 +59,7 @@ carries with it.
 
 "make it so the system cannot lie"
 
-「[Fable 5.2] And how a layer comes to hold an Error at all: make, receive and pass, in Go, Rust, TypeScript and Swift ([`ERROR.md`](ERROR.md), "What a layer does with an Error"). An Error's fields are closed, so these are the only ways.」
+「[Fable 5.2] And how a layer comes to hold an Error at all: make, receive and pass, in Go, Rust, TypeScript and Swift. An Error's fields are closed, so these are the only ways.」
 
 「[Fable 5.2] Not here: the buffer. Each consumer keeps its own.」
 
