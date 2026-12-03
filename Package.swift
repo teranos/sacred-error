@@ -1,4 +1,4 @@
-// 「[Opus 5.5] swift-tools-version:6.0」
+// swift-tools-version:6.0;「[Opus 5.5] Swift reads its tools version here, and nothing after the semicolon.」
 import PackageDescription
 
 let package = Package(

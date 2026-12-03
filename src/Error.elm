@@ -1,8 +1,10 @@
 module Error exposing
     ( Anchor
+    , Code
     , Context
     , DragOffset
     , Error
+    , Link
     , ListConfig
     , Severity(..)
     , ViewConfig
@@ -54,7 +56,7 @@ the failure without opening browser devtools:
 
 # The value
 
-@docs Error, Severity, Context, Anchor
+@docs Error, Severity, Context, Anchor, Code, Link
 
 
 # Reading one off the wire
@@ -94,6 +96,34 @@ type alias Error =
     , trace : List String
     , raw : Maybe String
     , at : String
+    , code : Maybe Code
+    , path : Maybe String
+    , source : Maybe String
+    , call : Maybe String
+    , location : Maybe String
+    , jsStack : Maybe String
+    , rawStderr : Maybe String
+    , requiresReload : Bool
+    , chain : List Link
+    , before : List Link
+    , passed : List Link
+    }
+
+
+{-| What a program reads: a reason, and the domain whose word it is.
+-}
+type alias Code =
+    { domain : String
+    , reason : String
+    }
+
+
+{-| One thing said, by whom, and from which line of code. Empty is not said.
+-}
+type alias Link =
+    { source : String
+    , location : String
+    , message : String
     }
 
 
@@ -156,98 +186,337 @@ Rust side via serde — bytes-compatible.
 -}
 decode : D.Decoder Error
 decode =
-    D.succeed makeError
-        |> required "id" D.string
+    D.map2 (\context surface -> context == Nothing && surface /= Nothing)
+        (D.maybe (D.field "context" (D.succeed ())))
+        (D.maybe (D.field "surface" (D.succeed ())))
+        |> D.andThen
+            (\defined ->
+                if defined then
+                    decodeDefined
+
+                else
+                    decodeBefore
+            )
+
+
+{-| The shape before error.proto. Its why is one link, and its trace does not
+say which lines came afterwards.
+-}
+decodeBefore : D.Decoder Error
+decodeBefore =
+    D.succeed Error
+        |> required "id" filled
         |> required "severity" decodeSeverity
         |> required "context" decodeContext
-        |> required "title" D.string
+        |> required "title" filled
         |> required "why" D.string
-        |> optionalListField "trace" D.string
-        |> optionalStringField "raw"
+        |> with (optional "trace" (D.list D.string) |> D.map (Maybe.withDefault []))
+        |> with (optional "raw" D.string)
         |> required "at" D.string
+        |> with (optional "code" decodeCode)
+        |> with (optional "path" D.string)
+        |> with (optional "source" D.string)
+        |> with (optional "ffi_call" D.string)
+        |> with (optional "location" D.string)
+        |> with (optional "js_stack" D.string)
+        |> with (optional "raw_stderr" D.string)
+        |> with (optional "requires_reload" D.bool |> D.map (Maybe.withDefault False))
+        |> with (D.succeed [])
+        |> with (D.succeed [])
+        |> with (D.succeed [])
+        |> D.map
+            (\e ->
+                { e
+                    | chain =
+                        List.filter ((/=) (Link "" "" ""))
+                            [ Link (Maybe.withDefault "" e.source) (Maybe.withDefault "" e.location) e.why ]
+                    , before =
+                        List.map (Link "" "") e.trace
+                            ++ (case Maybe.withDefault "" e.rawStderr of
+                                    "" ->
+                                        []
+
+                                    stderr_ ->
+                                        [ Link "stderr" "" stderr_ ]
+                               )
+                }
+            )
+
+
+{-| The shape of error.proto.
+-}
+decodeDefined : D.Decoder Error
+decodeDefined =
+    D.map3 (\c b p -> { chain = c, before = b, passed = p })
+        (links "chain")
+        (links "before")
+        (links "passed")
+        |> D.andThen
+            (\l ->
+                let
+                    first of_ =
+                        List.head l.chain |> Maybe.map of_ |> Maybe.andThen unlessEmpty
+                in
+                D.succeed Error
+                    |> required "id" filled
+                    |> required "severity" decodeDefinedSeverity
+                    |> with
+                        (D.map3 Context
+                            (D.field "surface" filled)
+                            (said "region")
+                            (optional "anchor" decodeDefinedAnchor)
+                        )
+                    |> required "title" filled
+                    |> with (D.succeed (String.join ": " (List.map .message l.chain)))
+                    |> with (D.succeed (List.map .message (l.before ++ l.passed)))
+                    |> with (said "raw")
+                    |> with (optional "at" time |> D.map (Maybe.withDefault ""))
+                    |> with (optional "code" decodeCode)
+                    |> with (optional "path" D.string)
+                    |> with (D.succeed (first .source))
+                    |> with (said "call")
+                    |> with (D.succeed (first .location))
+                    |> with (D.succeed Nothing)
+                    |> with (D.succeed Nothing)
+                    |> with (D.succeed False)
+                    |> with (D.succeed l.chain)
+                    |> with (D.succeed l.before)
+                    |> with (D.succeed l.passed)
+            )
+
+
+with : D.Decoder a -> D.Decoder (a -> b) -> D.Decoder b
+with aDec fDec =
+    D.map2 (\f a -> f a) fDec aDec
 
 
 required : String -> D.Decoder a -> D.Decoder (a -> b) -> D.Decoder b
 required field aDec fDec =
-    D.map2 (\f a -> f a) fDec (D.field field aDec)
+    with (D.field field aDec) fDec
 
 
-optionalListField : String -> D.Decoder a -> D.Decoder (List a -> b) -> D.Decoder b
-optionalListField field aDec fDec =
-    D.map2 (\f a -> f a)
-        fDec
-        (D.oneOf [ D.field field (D.list aDec), D.succeed [] ])
+{-| Absent and null are absent. What is there and is not what it should be fails.
+-}
+optional : String -> D.Decoder a -> D.Decoder (Maybe a)
+optional field dec =
+    D.maybe (D.field field D.value)
+        |> D.andThen
+            (\there ->
+                case there of
+                    Nothing ->
+                        D.succeed Nothing
+
+                    Just _ ->
+                        D.field field (D.nullable dec)
+            )
 
 
-optionalStringField : String -> D.Decoder (Maybe String -> b) -> D.Decoder b
-optionalStringField field fDec =
-    D.map2 (\f a -> f a)
-        fDec
-        (D.oneOf [ D.field field (D.map Just D.string), D.succeed Nothing ])
+said : String -> D.Decoder (Maybe String)
+said field =
+    optional field D.string |> D.map (Maybe.andThen unlessEmpty)
 
 
-makeError :
-    String
-    -> Severity
-    -> Context
-    -> String
-    -> String
-    -> List String
-    -> Maybe String
-    -> String
-    -> Error
-makeError id_ sev ctx title_ why_ trace_ raw_ at_ =
-    { id = id_
-    , severity = sev
-    , context = ctx
-    , title = title_
-    , why = why_
-    , trace = trace_
-    , raw = raw_
-    , at = at_
-    }
+unlessEmpty : String -> Maybe String
+unlessEmpty s =
+    if s == "" then
+        Nothing
+
+    else
+        Just s
+
+
+filled : D.Decoder String
+filled =
+    D.string
+        |> D.andThen
+            (\s ->
+                if s == "" then
+                    D.fail "it is empty"
+
+                else
+                    D.succeed s
+            )
+
+
+decodeCode : D.Decoder Code
+decodeCode =
+    D.map2 Code (D.field "domain" filled) (D.field "reason" filled)
+
+
+links : String -> D.Decoder (List Link)
+links field =
+    let
+        word name =
+            optional name D.string |> D.map (Maybe.withDefault "")
+    in
+    optional field (D.list (keyed (D.map3 Link (word "source") (word "location") (word "message"))))
+        |> D.map (Maybe.withDefault [])
+
+
+{-| Only an object: what has no fields has none that are missing.
+-}
+keyed : D.Decoder a -> D.Decoder a
+keyed dec =
+    D.keyValuePairs D.value |> D.andThen (\_ -> dec)
+
+
+decodeDefinedAnchor : D.Decoder Anchor
+decodeDefinedAnchor =
+    let
+        axis name =
+            optional name D.float |> D.map (Maybe.withDefault 0)
+    in
+    keyed (D.map2 Anchor (axis "x") (axis "y"))
+
+
+{-| A time as RFC 3339 writes one.
+-}
+time : D.Decoder String
+time =
+    D.string
+        |> D.andThen
+            (\s ->
+                if isTime s then
+                    D.succeed s
+
+                else
+                    D.fail "at is not a time"
+            )
+
+
+isTime : String -> Bool
+isTime s =
+    let
+        digits t =
+            t /= "" && String.all Char.isDigit t
+
+        number from to =
+            String.slice from to s |> String.toInt |> Maybe.withDefault -1
+
+        shaped shape t =
+            String.length shape
+                == String.length t
+                && List.all identity
+                    (List.map2
+                        (\want c ->
+                            if want == '0' then
+                                Char.isDigit c
+
+                            else
+                                want == c
+                        )
+                        (String.toList shape)
+                        (String.toList t)
+                    )
+
+        year =
+            number 0 4
+
+        leap =
+            modBy 4 year == 0 && (modBy 100 year /= 0 || modBy 400 year == 0)
+
+        most =
+            case number 5 7 of
+                2 ->
+                    if leap then
+                        29
+
+                    else
+                        28
+
+                4 ->
+                    30
+
+                6 ->
+                    30
+
+                9 ->
+                    30
+
+                11 ->
+                    30
+
+                _ ->
+                    31
+
+        zone t =
+            t
+                == "Z"
+                || ((shaped "+00:00" t || shaped "-00:00" t)
+                        && (String.slice 1 3 t <= "23")
+                        && (String.slice 4 6 t <= "59")
+                   )
+
+        rest =
+            String.dropLeft 19 s
+
+        fractioned =
+            if String.startsWith "." rest then
+                let
+                    zoneAt =
+                        String.toList (String.dropLeft 1 rest) |> countDigits 0
+                in
+                digits (String.slice 1 (1 + zoneAt) rest) && zone (String.dropLeft (1 + zoneAt) rest)
+
+            else
+                zone rest
+    in
+    shaped "0000-00-00T00:00:00" (String.left 19 s)
+        && (number 5 7 >= 1 && number 5 7 <= 12)
+        && (number 8 10 >= 1 && number 8 10 <= most)
+        && (number 11 13 <= 23 && number 14 16 <= 59 && number 17 19 <= 59)
+        && fractioned
+
+
+countDigits : Int -> List Char -> Int
+countDigits n chars =
+    case chars of
+        c :: more ->
+            if Char.isDigit c then
+                countDigits (n + 1) more
+
+            else
+                n
+
+        [] ->
+            n
+
+
+decodeDefinedSeverity : D.Decoder Severity
+decodeDefinedSeverity =
+    oneOfLabels
+        [ ( "SEVERITY_INFO", Info )
+        , ( "SEVERITY_WARN", Warn )
+        , ( "SEVERITY_ERROR", LevelError )
+        , ( "SEVERITY_PANIC", Panic )
+        ]
 
 
 decodeSeverity : D.Decoder Severity
 decodeSeverity =
+    oneOfLabels [ ( "info", Info ), ( "warn", Warn ), ( "error", LevelError ), ( "panic", Panic ) ]
+
+
+oneOfLabels : List ( String, Severity ) -> D.Decoder Severity
+oneOfLabels labels =
     D.string
         |> D.andThen
             (\s ->
-                case String.toLower s of
-                    "info" ->
-                        D.succeed Info
+                case Dict.get s (Dict.fromList labels) of
+                    Just severity ->
+                        D.succeed severity
 
-                    "warn" ->
-                        D.succeed Warn
-
-                    "warning" ->
-                        D.succeed Warn
-
-                    "error" ->
-                        D.succeed LevelError
-
-                    "panic" ->
-                        D.succeed Panic
-
-                    other ->
-                        D.fail ("Error.decodeSeverity: unknown severity " ++ other)
+                    Nothing ->
+                        D.fail ("unknown severity " ++ s)
             )
 
 
 decodeContext : D.Decoder Context
 decodeContext =
     D.map3 Context
-        (D.field "surface" D.string)
-        (D.oneOf
-            [ D.field "region" (D.map Just D.string)
-            , D.succeed Nothing
-            ]
-        )
-        (D.oneOf
-            [ D.field "anchor" (D.map Just decodeAnchor)
-            , D.succeed Nothing
-            ]
-        )
+        (D.field "surface" filled)
+        (optional "region" D.string)
+        (optional "anchor" decodeAnchor)
 
 
 decodeAnchor : D.Decoder Anchor

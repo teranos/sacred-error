@@ -1,0 +1,46 @@
+syntax = "proto3";
+
+package sacred.error.v1;
+
+import "google/protobuf/timestamp.proto";
+
+message Error {
+  string id = 1;
+  Severity severity = 2;
+  google.protobuf.Timestamp at = 3; // absent when its maker has no clock
+  Code code = 4;                    // what it is, for a program
+  string title = 5;                 // what did not happen, for a person
+  string surface = 6;               // where the person met it
+  repeated Link chain = 7;          // why: outermost first, root cause last
+  repeated Link before = 8;         // what led up to it
+  repeated Link passed = 9;         // each layer it crossed afterwards
+  string region = 10;               // which part of the surface
+  Anchor anchor = 11;               // where the cursor was
+  optional string path = 12;        // what failed inside the document; "" is all of it
+  string raw = 13;                  // the payload that failed, whole
+  string call = 14;                 // the function call that failed
+}
+
+message Link {
+  string source = 1;                // who
+  string location = 2;              // the line of code
+  string message = 3;               // what they said, unchanged
+}
+
+message Code {
+  string domain = 1;
+  string reason = 2;
+}
+
+message Anchor {
+  double x = 1;                     // pixels
+  double y = 2;
+}
+
+enum Severity {
+  SEVERITY_UNSPECIFIED = 0;         // refused
+  SEVERITY_INFO = 1;
+  SEVERITY_WARN = 2;
+  SEVERITY_ERROR = 3;
+  SEVERITY_PANIC = 4;
+}

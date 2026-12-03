@@ -131,7 +131,7 @@ func newReporter(now func() time.Time, perDay, perCaller int, send func(*sentry.
 // 「[Opus 5.5] they are: an origin's name and a location may both hold a space.」
 type callerKey struct{ source, location string }
 
-func callerOfError(w wire) callerKey { return callerKey{w.Source, w.Location} }
+func callerOfError(e Error) callerKey { return callerKey{e.Source(), e.Location()} }
 
 // 「[Opus 5.5] String is the caller as Sentry's tag and WithheldBy say it.」
 func (k callerKey) String() string { return k.source + " " + k.location }
@@ -169,7 +169,7 @@ func (r *reporter) shown(shown Error, cause error) bool {
 		r.mu.Unlock()
 		return false
 	}
-	who := callerOfError(seen)
+	who := callerOfError(shown)
 	c := r.byCaller[who]
 	if c == nil {
 		c = &caller{}
@@ -220,12 +220,12 @@ func (r *reporter) shown(shown Error, cause error) bool {
 	}
 	event.Contexts["shown"] = sentry.Context{
 		"title":   seen.Title,
-		"why":     seen.Why,
-		"trace":   seen.Trace,
+		"why":     shown.Why(),
+		"trace":   shown.Trace(),
 		"surface": seen.Context.Surface,
 		"region":  seen.Context.Region,
 		"at":      seen.At,
-		"source":  seen.Source,
+		"source":  shown.Source(),
 		"raw":     seen.Raw,
 	}
 	r.send(event)

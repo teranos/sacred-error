@@ -1,0 +1,9 @@
+{
+  "id": "a-1",
+  "severity": "SEVERITY_WARN",
+  "title": "the page was not saved",
+  "surface": "editor",
+  "anchor": {
+    "x": "a"
+  }
+}

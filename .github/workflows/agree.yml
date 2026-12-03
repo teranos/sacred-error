@@ -33,6 +33,8 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test ./...
+      - run: go test ./...
+        working-directory: agree
 
   elm:
     runs-on: ubuntu-latest
@@ -43,6 +45,9 @@ jobs:
           elm-version: 0.19.1
       # 「[Opus 5.5] Elm's own package validator, stricter than the compiler.」
       - run: elm make --docs=docs.json
+      - uses: oven-sh/setup-bun@v2
+      - run: elm make Examples.elm --output=build/examples.js && bun examples.mjs
+        working-directory: Tests/elm
 
   # 「[Fable 5.2] The D half, built and run under -betterC, as ground builds.」
   d:

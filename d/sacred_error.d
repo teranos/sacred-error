@@ -70,6 +70,14 @@ struct Code
     const(char)[] reason;
 }
 
+/// 「[Opus 5.5] One thing said, by whom, and from which line of code.」
+struct Link
+{
+    const(char)[] source;
+    const(char)[] location;
+    const(char)[] message;
+}
+
 /// 「[Fable 5.2] What the layer where it broke knows, and only that.」
 struct What
 {
@@ -118,6 +126,12 @@ struct SacredError
     const(char)[] jsStack() const => p.jsStack;
     const(char)[] rawStderr() const => p.rawStderr;
     bool requiresReload() const => p.requiresReload;
+    /// 「[Opus 5.5] Why: outermost first, root cause last. In the shape before error.proto, the why is one link.」
+    const(Link)[] chain() const => p.chain;
+    /// 「[Opus 5.5] What led up to it. The shape before does not say which of its trace came afterwards, so all of it is here.」
+    const(Link)[] before() const => p.before;
+    /// 「[Opus 5.5] Each layer it crossed afterwards.」
+    const(Link)[] passed() const => p.passed;
 
     /// 「[Fable 5.2] Whether an Origin made this or it was received: `SacredError.init` is not one.」
     bool made() const => unmade(p) is null;
@@ -315,10 +329,20 @@ enum notText = "not UTF-8, as base64: ";
 // "each step in the thread should only say their thing, nothing more"
 /// 「[Fable 5.2] The Error as it came, with `hop` added to its trace. Nothing else of it」
 /// 「[Fable 5.2] changes. The result owns its own text; `e` is as it was.」
-SacredError pass(ref const SacredError e, const(char)[] hop)
+SacredError pass(ref const SacredError e, const(char)[] hop, string file = __FILE__, size_t line = __LINE__)
 {
     if (!e.made)
         return SacredError.init;
+    if (e.p.given !is null)
+    {
+        char[512] where = void;
+        int len = snprintf(where.ptr, where.length, "%.*s:%llu", cast(int) file.length, file.ptr, cast(ulong) line);
+        if (len < 0)
+            len = 0;
+        if (len >= where.length)
+            len = cast(int) where.length - 1;
+        return hopped(e.p, where[0 .. len], hop);
+    }
     return own(e.p, hop, true);
 }
 
@@ -328,6 +352,8 @@ SacredError anchored(ref const SacredError e, Anchor at)
 {
     if (!e.made)
         return SacredError.init;
+    if (e.p.given !is null)
+        return e.p.context.placed || !finite(at.x) || !finite(at.y) ? reread(e.p.given) : placedAt(e.p, at);
     Parts parts = cast(Parts) e.p;
     // 「[Fable 5.2] A place that is not finite is not a place, and none is put in its stead.」
     if (!parts.context.placed && finite(at.x) && finite(at.y))
@@ -359,6 +385,97 @@ struct Parts
     const(char)[] jsStack;
     const(char)[] rawStderr;
     bool requiresReload;
+    Link[] chain;
+    Link[] before;
+    Link[] passed;
+    /// 「[Opus 5.5] The text of an Error that arrived in the shape of error.proto, null for any other. It is」
+    /// 「[Opus 5.5] written as it came: a member this module does not read yet is still there.」
+    const(char)[] given;
+    /// 「[Opus 5.5] Where in `given` its passed list and its anchor stand, and where it closes.」
+    Span passedAt;
+    Span anchorAt;
+    size_t closeAt;
+}
+
+/// 「[Opus 5.5] From its first character to past its last. Empty is not there.」
+struct Span
+{
+    size_t from;
+    size_t to;
+}
+
+/// 「[Opus 5.5] The Error of a text that was read before.」
+SacredError reread(const(char)[] text)
+{
+    const(char)[] why;
+    bool here;
+    return read(text, why, here);
+}
+
+/// 「[Opus 5.5] `given` with what stands at `span` written by `put`, or with it put in before the close.」
+SacredError spliced(ref const Parts p, Span span, const(char)[] name, scope void delegate(ref Writer) @nogc nothrow put)
+{
+    void all(ref Writer w)
+    {
+        immutable there = span.to > span.from;
+        w.text(p.given[0 .. there ? span.from : p.closeAt]);
+        if (!there)
+        {
+            w.put(',');
+            w.str(name);
+            w.put(':');
+        }
+        put(w);
+        w.text(p.given[there ? span.to : p.closeAt .. $]);
+    }
+
+    auto count = Writer(null);
+    all(count);
+    if (count.broken)
+        return SacredError.init;
+    auto text = cast(char*) malloc(count.n + 1);
+    if (text is null)
+        return SacredError.init;
+    scope (exit)
+        free(text);
+    auto w = Writer(text[0 .. count.n]);
+    all(w);
+    return reread(text[0 .. count.n]);
+}
+
+SacredError hopped(ref const Parts p, const(char)[] location, const(char)[] hop)
+{
+    void put(ref Writer w)
+    {
+        // 「[Opus 5.5] A list as it stands, up to its closing bracket.」
+        immutable list = p.passedAt.to > p.passedAt.from && p.given[p.passedAt.from] == '[';
+        if (list)
+            w.text(p.given[p.passedAt.from .. p.passedAt.to - 1]);
+        else
+            w.put('[');
+        if (p.passed.length)
+            w.put(',');
+        w.text(`{"location":`);
+        w.str(location);
+        w.field("message", hop);
+        w.text("}]");
+    }
+
+    return spliced(p, p.passedAt, "passed", &put);
+}
+
+SacredError placedAt(ref const Parts p, Anchor at)
+{
+    void put(ref Writer w)
+    {
+        w.text(`{"x":`);
+        w.number(at.x);
+        w.text(`,"y":`);
+        w.number(at.y);
+        w.put('}');
+    }
+
+    return spliced(p, p.anchorAt, "anchor", &put);
 }
 
 /// 「[Fable 5.2] Why these parts are no Error, or null when they are one.」
@@ -415,7 +532,29 @@ SacredError own(ref const Parts from, const(char)[] hop, bool append = false)
         + from.location.length + from.jsStack.length + from.rawStderr.length + hop.length;
     foreach (line; from.trace)
         bytes += line.length;
-    immutable table = lines * (const(char)[]).sizeof;
+    immutable told = from.given !is null;
+    // 「[Opus 5.5] Of the shape before, one link for its why and one for each line.」
+    immutable heads = !told && (from.why.length || from.source.length || from.location.length) ? 1 : 0;
+    immutable stderrs = !told && from.rawStderr.length ? 1 : 0;
+    immutable chains = told ? from.chain.length : heads;
+    immutable befores = told ? from.before.length : lines + stderrs;
+    immutable passes = told ? from.passed.length : 0;
+    immutable traced = told ? befores + passes : lines;
+    size_t bytesOf(const(Link)[] links)
+    {
+        size_t b;
+        foreach (ref link; links)
+            b += link.source.length + link.location.length + link.message.length;
+        return b;
+    }
+
+    if (told)
+    {
+        bytes += from.given.length + bytesOf(from.chain) + bytesOf(from.before) + bytesOf(from.passed);
+        foreach (ref link; from.chain)
+            bytes += link.message.length + 2;
+    }
+    immutable table = traced * (const(char)[]).sizeof + (chains + befores + passes) * Link.sizeof;
     auto base = cast(char*) malloc(table + bytes + 1);
     if (base is null)
         return SacredError.init;
@@ -453,6 +592,54 @@ SacredError own(ref const Parts from, const(char)[] hop, bool append = false)
     e.p.jsStack = keep(from.jsStack);
     e.p.rawStderr = keep(from.rawStderr);
     e.p.requiresReload = from.requiresReload;
+    auto links = (cast(Link*)(base + traced * (const(char)[]).sizeof))[0 .. chains + befores + passes];
+    e.p.chain = links[0 .. chains];
+    e.p.before = links[chains .. chains + befores];
+    e.p.passed = links[chains + befores .. $];
+    if (told)
+    {
+        e.p.given = keep(from.given);
+        e.p.passedAt = from.passedAt;
+        e.p.anchorAt = from.anchorAt;
+        e.p.closeAt = from.closeAt;
+        void copy(Link[] into, const(Link)[] of)
+        {
+            foreach (i, ref link; of)
+                into[i] = Link(keep(link.source), keep(link.location), keep(link.message));
+        }
+
+        copy(e.p.chain, from.chain);
+        copy(e.p.before, from.before);
+        copy(e.p.passed, from.passed);
+        // 「[Opus 5.5] The chain's words in one line, and every other line's words, for who reads those.」
+        immutable start = used;
+        foreach (i, ref link; e.p.chain)
+        {
+            if (i)
+                keep(": ");
+            keep(link.message);
+        }
+        e.p.why = base[start .. used];
+        if (chains)
+        {
+            e.p.source = e.p.chain[0].source;
+            e.p.location = e.p.chain[0].location;
+        }
+        auto words = (cast(const(char)[]*) base)[0 .. traced];
+        foreach (i, ref link; e.p.before)
+            words[i] = link.message;
+        foreach (i, ref link; e.p.passed)
+            words[befores + i] = link.message;
+        e.p.trace = words;
+        return e;
+    }
+    if (heads)
+        e.p.chain[0] = Link(e.p.source, e.p.location, e.p.why);
+    if (stderrs)
+        e.p.before[lines] = Link("stderr", null, e.p.rawStderr);
+    scope (exit)
+        foreach (i, line; e.p.trace)
+            e.p.before[i] = Link(null, null, line);
     if (lines)
     {
         auto trace = (cast(const(char)[]*) base)[0 .. lines];
@@ -547,6 +734,11 @@ struct Writer
 
     void error(ref const Parts p)
     {
+        if (p.given !is null)
+        {
+            text(p.given);
+            return;
+        }
         text(`{"id":`);
         str(p.id);
         field("severity", label(p.severity), true);
@@ -648,7 +840,7 @@ SacredError read(const(char)[] text, out const(char)[] why, out bool here)
     }
     // 「[Fable 5.2] Unescaped text is never longer than its JSON, and a trace line takes at least `"",`.」
     immutable lines = text.length / 3 + 1;
-    immutable table = lines * (const(char)[]).sizeof;
+    immutable table = lines * ((const(char)[]).sizeof + Link.sizeof);
     auto scratch = cast(char*) malloc(table + text.length + 1);
     if (scratch is null)
     {
@@ -660,8 +852,9 @@ SacredError read(const(char)[] text, out const(char)[] why, out bool here)
         free(scratch);
 
     auto r = Reader(text, 0, null, scratch + table, 0, (cast(const(char)[]*) scratch)[0 .. lines]);
+    r.links = (cast(Link*)(scratch + lines * (const(char)[]).sizeof))[0 .. lines];
     Parts parts;
-    if (!r.error(parts))
+    if (!(r.defined() ? r.proto(parts) : r.error(parts)))
     {
         why = r.why is null ? "it is not the shape" : r.why;
         here = r.local;
@@ -689,6 +882,8 @@ struct Reader
     char* buf;
     size_t used;
     const(char)[][] lines;
+    Link[] links;
+    size_t linked;
     /// 「[Fable 5.2] What failed was this side's, not what was read.」
     bool local;
 
@@ -1098,6 +1293,185 @@ struct Reader
         return true;
     }
 
+    /// 「[Opus 5.5] Whether this is the shape of error.proto: it says its surface itself, and has no context.」
+    bool defined()
+    {
+        bool surface, context;
+        bool one(const(char)[] name)
+        {
+            surface = surface || same(name, "surface");
+            context = context || same(name, "context");
+            return skip();
+        }
+
+        immutable whole = object(&one);
+        i = 0;
+        used = 0;
+        why = null;
+        local = false;
+        return whole && surface && !context;
+    }
+
+    bool proto(ref Parts p)
+    {
+        uint seen;
+        bool severe;
+        bool one(const(char)[] name)
+        {
+            static immutable known = [
+                "id", "severity", "at", "code", "title", "surface", "chain", "before", "passed", "region", "anchor",
+                "path", "raw", "call"
+            ];
+            foreach (k, word; known)
+                if (same(name, word))
+                {
+                    if (seen & (1u << k))
+                        return fail("a member is there twice");
+                    seen |= 1u << k;
+                }
+            if (same(name, "id"))
+                return optional("id is not a string", p.id);
+            if (same(name, "title"))
+                return optional("title is not a string", p.title);
+            if (same(name, "surface"))
+                return optional("surface is not a string", p.context.surface);
+            if (same(name, "region"))
+                return optional("region is not a string", p.context.region);
+            if (same(name, "path"))
+                return optional("path is not a string", p.path);
+            if (same(name, "raw"))
+                return optional("raw is not a string", p.raw);
+            if (same(name, "call"))
+                return optional("call is not a string", p.ffiCall);
+            if (same(name, "code"))
+                return code(p.code);
+            if (same(name, "at"))
+            {
+                ws();
+                if (word("null"))
+                    return true;
+                return str(p.at) && aTime(p.at) ? true : fail("at is not a time");
+            }
+            if (same(name, "severity"))
+            {
+                const(char)[] s;
+                if (!optional("severity is not a string", s))
+                    return false;
+                severe = true;
+                if (same(s, "SEVERITY_INFO"))
+                    p.severity = Severity.info;
+                else if (same(s, "SEVERITY_WARN"))
+                    p.severity = Severity.warn;
+                else if (same(s, "SEVERITY_ERROR"))
+                    p.severity = Severity.error;
+                else if (same(s, "SEVERITY_PANIC"))
+                    p.severity = Severity.panic;
+                else
+                    return fail("it has no severity");
+                return true;
+            }
+            if (same(name, "chain"))
+                return said(p.chain);
+            if (same(name, "before"))
+                return said(p.before);
+            if (same(name, "passed"))
+            {
+                ws();
+                p.passedAt.from = i;
+                if (!said(p.passed))
+                    return false;
+                p.passedAt.to = i;
+                return true;
+            }
+            if (same(name, "anchor"))
+            {
+                ws();
+                p.anchorAt.from = i;
+                if (!place(p.context))
+                    return false;
+                p.anchorAt.to = i;
+                return true;
+            }
+            return skip();
+        }
+
+        if (!object(&one))
+            return fail("not a JSON object");
+        p.closeAt = i - 1;
+        ws();
+        if (i != t.length)
+            return fail("there is text after the object");
+        if (!severe)
+            return fail("it has no severity");
+        p.given = t;
+        return true;
+    }
+
+    bool place(ref Context c)
+    {
+        if (word("null"))
+            return true;
+        bool x, y;
+        bool xy(const(char)[] axis)
+        {
+            bool isX = same(axis, "x");
+            if (!isX && !same(axis, "y"))
+                return skip();
+            if (isX ? x : y)
+                return fail("a member of anchor is there twice");
+            (isX ? x : y) = true;
+            if (word("null"))
+                return true;
+            return isX ? number(c.anchor.x) && finite(c.anchor.x) : number(c.anchor.y) && finite(c.anchor.y);
+        }
+
+        if (!object(&xy))
+            return fail("anchor needs numeric x and y");
+        c.placed = true;
+        return true;
+    }
+
+    bool said(ref Link[] into)
+    {
+        if (word("null"))
+            return true;
+        if (!eat('['))
+            return fail("it holds what is no list of links");
+        immutable first = linked;
+        if (!eat(']'))
+        {
+            while (true)
+            {
+                if (linked >= links.length)
+                    return fail("it holds what is no link");
+                Link link;
+                bool[3] there;
+                bool one(const(char)[] name)
+                {
+                    immutable k = same(name, "source") ? 0 : same(name, "location") ? 1 : same(name, "message") ? 2 : 3;
+                    if (k == 3)
+                        return skip();
+                    if (there[k])
+                        return fail("a member of a link is there twice");
+                    there[k] = true;
+                    return optional("a link holds what is not a string",
+                            *(k == 0 ? &link.source : k == 1 ? &link.location : &link.message));
+                }
+
+                if (!object(&one))
+                    return fail("it holds what is no link");
+                links[linked++] = link;
+                if (eat(','))
+                    continue;
+                if (eat(']'))
+                    break;
+                return fail("a list of links does not end");
+            }
+        }
+        into = links[first .. linked];
+        return true;
+    }
+
     bool context(ref Context c)
     {
         uint seen;
@@ -1197,6 +1571,42 @@ struct Reader
         into = lines[0 .. n];
         return true;
     }
+}
+
+/// 「[Opus 5.5] A time as RFC 3339 writes one.」
+bool aTime(const(char)[] s)
+{
+    static immutable shape = "0000-00-00T00:00:00";
+    if (s.length < shape.length + 1)
+        return false;
+    foreach (k, c; shape)
+        if (c == '0' ? !(s[k] >= '0' && s[k] <= '9') : s[k] != c)
+            return false;
+    int two(size_t k) => (s[k] - '0') * 10 + (s[k + 1] - '0');
+    immutable year = two(0) * 100 + two(2), month = two(5), day = two(8);
+    static immutable int[13] most = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if (month < 1 || month > 12 || day < 1 || day > most[month] || two(11) > 23 || two(14) > 59 || two(17) > 59)
+        return false;
+    if (month == 2 && day == 29 && (year % 4 != 0 || (year % 100 == 0 && year % 400 != 0)))
+        return false;
+    size_t k = shape.length;
+    if (s[k] == '.')
+    {
+        immutable from = ++k;
+        while (k < s.length && s[k] >= '0' && s[k] <= '9')
+            k++;
+        if (k == from)
+            return false;
+    }
+    if (k + 1 == s.length)
+        return s[k] == 'Z';
+    if (k + 6 != s.length || (s[k] != '+' && s[k] != '-') || s[k + 3] != ':')
+        return false;
+    static immutable size_t[4] digits = [1, 2, 4, 5];
+    foreach (d; digits)
+        if (s[k + d] < '0' || s[k + d] > '9')
+            return false;
+    return two(k + 1) <= 23 && two(k + 4) <= 59;
 }
 
 bool validUtf8(const(char)[] s)

@@ -4,8 +4,10 @@
 module sacred_error_test;
 
 import core.stdc.locale : LC_ALL, setlocale;
-import core.stdc.stdio : printf;
-import core.stdc.stdlib : free;
+import core.stdc.stdio : FILE, fclose, fopen, fread, printf, snprintf;
+import core.stdc.stdlib : free, malloc;
+import core.stdc.string : strlen;
+import core.sys.posix.dirent : closedir, opendir, readdir;
 import sacred_error;
 import sacred_report : readDsn;
 
@@ -353,8 +355,147 @@ void aDsnSaysWhereToPost()
     static assert(!readDsn("").ok);
 }
 
+/// 「[Opus 5.5] The file's text without its last line's end, in text the caller frees.」
+char[] held(const(char)* folder, const(char)* name)
+{
+    char[600] path = void;
+    snprintf(path.ptr, path.length, "%s/%s", folder, name);
+    auto f = fopen(path.ptr, "rb");
+    if (f is null)
+        return null;
+    enum most = 65_536;
+    auto text = cast(char*) malloc(most);
+    auto n = fread(text, 1, most, f);
+    fclose(f);
+    assert(n < most, "an example was not read whole");
+    if (n && text[n - 1] == '\n')
+        n--;
+    return text[0 .. n];
+}
+
+bool ends(const(char)[] s, const(char)[] with_) => s.length >= with_.length && eq(s[$ - with_.length .. $], with_);
+
+bool alike(const(Link)[] a, const(Link)[] b)
+{
+    if (a.length != b.length)
+        return false;
+    foreach (i, ref link; a)
+        if (!eq(link.source, b[i].source) || !eq(link.location, b[i].location) || !eq(link.message, b[i].message))
+            return false;
+    return true;
+}
+
+/// 「[Opus 5.5] Every example reads as its .reads.json says, crosses as it came, and takes only a hop's line.」
+void everyExampleIsReadAndPassedOnWhole()
+{
+    enum folder = "examples/read";
+    auto d = opendir(folder);
+    assert(d !is null, "run from the repository's root");
+    int n;
+    while (auto entry = readdir(d))
+    {
+        auto name = entry.d_name.ptr[0 .. strlen(entry.d_name.ptr)];
+        if (!ends(name, ".json") || ends(name, ".reads.json"))
+            continue;
+        n++;
+        auto given = held(folder, entry.d_name.ptr);
+        char[300] readsName = void;
+        snprintf(readsName.ptr, readsName.length, "%.*s.reads.json", cast(int) name.length - 5, name.ptr);
+        auto reads = held(folder, readsName.ptr);
+        auto e = here.receive("peer", given);
+        auto want = here.receive("peer", reads);
+        printf("%s\n", entry.d_name.ptr);
+        assert(eq(e.id, want.id), "its id");
+        assert(e.severity == want.severity, "its severity");
+        assert(eq(e.title, want.title), "its title");
+        assert(eq(e.context.surface, want.context.surface) && eq(e.context.region, want.context.region), "where");
+        assert(e.context.placed == want.context.placed, "its anchor");
+        assert(!e.context.placed || e.context.anchor == want.context.anchor, "its anchor's place");
+        assert(want.at.length == 0 || eq(e.at, want.at), "its time");
+        assert(eq(e.code.domain, want.code.domain) && eq(e.code.reason, want.code.reason), "its code");
+        assert((e.path is null) == (want.path is null) && eq(e.path, want.path), "its path");
+        assert(eq(e.raw, want.raw) && eq(e.ffiCall, want.ffiCall), "its raw or its call");
+        assert(alike(e.chain, want.chain), "its chain");
+        assert(alike(e.before, want.before), "its before");
+        assert(alike(e.passed, want.passed), "its passed");
+        auto crossed = e.json();
+        auto again = here.receive("peer", crossed);
+        auto twice = again.json();
+        assert(eq(crossed, twice), "it changed as it crossed");
+        if (name[0 .. 4] == "new-")
+            assert(eq(crossed, given), "what was received is not what is passed on");
+
+        auto hopped = pass(e, "one \"more\" hop");
+        assert(hopped.made && eq(hopped.id, e.id));
+        auto lines = hopped.trace;
+        assert(lines.length == e.trace.length + 1 && eq(lines[$ - 1], "one \"more\" hop"));
+        auto after = hopped.json();
+        assert(!holds(given, "colour") || (holds(after, "colour") && holds(after, "mood")), "a later member was dropped");
+        auto two = pass(hopped, "");
+        assert(two.trace.length == e.trace.length + 2, "a second hop");
+        assert(name[0 .. 4] != "new-" || (two.passed.length == e.passed.length + 2 && two.before.length == e.before.length));
+        auto unmoved = e.json();
+        assert(eq(unmoved, crossed), "a hop changed the Error it was given");
+        auto placed = anchored(e, Anchor(7, 8));
+        assert(placed.context.placed);
+        assert(e.context.placed ? placed.context.anchor == e.context.anchor : placed.context.anchor == Anchor(7, 8));
+        free(given.ptr);
+        free(reads.ptr);
+        free(crossed.ptr);
+        free(twice.ptr);
+        free(after.ptr);
+        free(unmoved.ptr);
+        e.release();
+        want.release();
+        again.release();
+        hopped.release();
+        two.release();
+        placed.release();
+    }
+    closedir(d);
+    assert(n > 0, "no example was read");
+
+    // 「[Opus 5.5] Said here too, so a field both sides left unread is not taken as alike.」
+    auto given = held(folder, "new-full.json");
+    auto e = here.receive("peer", given);
+    assert(e.chain.length == 2 && eq(e.chain[1].message, "connection refused — “é”"));
+    assert(eq(e.chain[0].source, "qntx") && eq(e.chain[0].location, "server/phones.go:212"));
+    assert(e.before.length == 1 && eq(e.before[0].message, "a press came in"));
+    assert(e.passed.length == 1 && eq(e.passed[0].source, "laye"));
+    assert(eq(e.ffiCall, "tell") && eq(e.context.region, "press") && e.path !is null && eq(e.raw, "{\"a\":1}\n"));
+    assert(eq(e.why, "could not tell the phone: connection refused — “é”"));
+    free(given.ptr);
+    e.release();
+}
+
+void everyRefusedExampleIsKeptWhole(const(char)* folder)
+{
+    auto d = opendir(folder);
+    assert(d !is null, "run from the repository's root");
+    int n;
+    while (auto entry = readdir(d))
+    {
+        auto name = entry.d_name.ptr[0 .. strlen(entry.d_name.ptr)];
+        if (!ends(name, ".json"))
+            continue;
+        n++;
+        auto given = held(folder, entry.d_name.ptr);
+        auto e = here.receive("peer", given);
+        printf("%s\n", entry.d_name.ptr);
+        assert(eq(e.title, "peer did not answer with an Error"), "it was taken as an Error");
+        assert(eq(e.raw, given), "it was not kept whole");
+        free(given.ptr);
+        e.release();
+    }
+    closedir(d);
+    assert(n > 0, "no example was read");
+}
+
 extern (C) int main()
 {
+    everyExampleIsReadAndPassedOnWhole();
+    everyRefusedExampleIsKeptWhole("examples/refused");
+    everyRefusedExampleIsKeptWhole("examples/twice");
     aDsnSaysWhereToPost();
     whatIsReceivedIsWhatIsPassedOn();
     anAnswerThatIsNoErrorIsThisLayersFinding();
@@ -367,6 +508,6 @@ extern (C) int main()
     whatIsWrittenIsWhatIsRead();
     whatTheReaderRefusesAndKeeps();
     aNumberIsReadAndWrittenInNoLocale();
-    printf("12 passed\n");
+    printf("15 passed\n");
     return 0;
 }

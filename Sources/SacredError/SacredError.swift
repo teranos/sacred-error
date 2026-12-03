@@ -75,6 +75,9 @@ public struct SacredError: Error, Codable, Equatable, Sendable {
     public internal(set) var jsStack: String?
     public internal(set) var rawStderr: String?
     public internal(set) var requiresReload: Bool
+    /// 「[Opus 5.5] Of an Error that arrived in the shape of error.proto. It leaves as it came: a member」
+    /// 「[Opus 5.5] this package does not read yet is still there. The fields above are how it reads.」
+    var given: Given?
 
     init(
         id: String, severity: Severity, context: Context, title: String, why: String,
@@ -110,6 +113,15 @@ public struct SacredError: Error, Codable, Equatable, Sendable {
     }
 
     public init(from decoder: Decoder) throws {
+        let members = try decoder.container(keyedBy: Member.self)
+        if !members.contains(Member("context")), members.contains(Member("surface")) {
+            do {
+                self = try SacredError(JSONValue(from: decoder))
+            } catch let not as NotTheShape {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: not.why))
+            }
+            return
+        }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         severity = try c.decode(Severity.self, forKey: .severity)
@@ -144,8 +156,11 @@ public struct SacredError: Error, Codable, Equatable, Sendable {
 
     // "each step in the thread should only say their thing, nothing more"
     /// 「[Fable 5.2] The error as it came, with `hop` added to its trace. Nothing else changes.」
-    public func pass(_ hop: String) -> SacredError {
+    public func pass(_ hop: String, file: String = #fileID, line: Int = #line) -> SacredError {
         var passed = self
+        if passed.given != nil {
+            passed.given?.hop(Link(location: "\(file):\(line)", message: hop))
+        }
         passed.trace.append(hop)
         return passed
     }
@@ -156,11 +171,16 @@ public struct SacredError: Error, Codable, Equatable, Sendable {
         guard context.anchor == nil else { return self }
         var placed = self
         placed.context.anchor = at
+        placed.given?.members["anchor"] = .object(["x": .double(at.x), "y": .double(at.y)])
         return placed
     }
 
     // What lib.rs omits, this omits: an empty trace, an absent field, a false reload.
     public func encode(to encoder: Encoder) throws {
+        if let given {
+            try JSONValue.object(given.members).encode(to: encoder)
+            return
+        }
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
         try c.encode(severity, forKey: .severity)
