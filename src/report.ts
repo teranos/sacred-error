@@ -19,13 +19,19 @@ export type Reporting = {
 /** 「[Opus 5.5] Starts the client. It says whether anything leaves.」 */
 export function report(r: Reporting): boolean {
   const dsn = r.dsn.trim()
-  if (!dsn) return false
+  if (!dsn) {
+    // 「[Opus 5.5] A client started before is ended: an empty dsn reports nothing.」
+    Sentry.getCurrentScope().setClient(undefined)
+    return false
+  }
   const sample = r.sampleTrace
   Sentry.init({
     dsn,
     release: r.release,
     environment: r.environment,
     sendDefaultPii: false,
+    // 「[Opus 5.5] Deep enough that an Error leaves whole, its anchor with it.」
+    normalizeDepth: 6,
     ...(r.transport ? { transport: r.transport } : {}),
     ...(sample
       ? {

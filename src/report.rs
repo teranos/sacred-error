@@ -20,18 +20,20 @@ pub struct Reporting {
     pub attach_stacktrace: bool,
     pub send_default_pii: bool,
     pub logs: bool,
+    /// 「[Opus 5.5] The share of traces that leave, 0 to 1.」
+    pub traces: f32,
     /// 「[Opus 5.5] Takes the place of sending, for a test.」
     pub transport: Option<Arc<dyn sentry::TransportFactory>>,
 }
 
 /// 「[Opus 5.5] Keeps the client open; dropped, what is waiting is sent and it closes.」
-pub struct Reporter(Option<sentry::ClientInitGuard>);
+pub struct Reporter(Option<(Arc<sentry::Client>, sentry::ClientInitGuard)>);
 
 impl Reporter {
-    /// 「[Opus 5.5] The client, to bind to another thread's hub.」
+    /// 「[Opus 5.5] The client, whichever thread asks, to bind to another thread's hub.」
     #[must_use]
     pub fn client(&self) -> Option<Arc<sentry::Client>> {
-        self.0.as_ref().and_then(|_| sentry::Hub::current().client())
+        self.0.as_ref().map(|(client, _)| client.clone())
     }
 }
 
@@ -40,6 +42,9 @@ impl Reporter {
 pub fn report(r: Reporting) -> Result<Reporter, String> {
     if r.dsn.trim().is_empty() {
         return Ok(Reporter(None));
+    }
+    if !(0.0..=1.0).contains(&r.traces) {
+        return Err(format!("{} is no share of traces, 0 to 1", r.traces));
     }
     let dsn: sentry::types::Dsn = r.dsn.trim().parse().map_err(|e| format!("not a DSN: {e}"))?;
     let mut options = sentry::ClientOptions::default();
@@ -54,7 +59,14 @@ pub fn report(r: Reporting) -> Result<Reporter, String> {
     {
         options.enable_logs = r.logs;
     }
-    Ok(Reporter(Some(sentry::init((dsn, options)))))
+    if r.traces > 0.0 {
+        options = options.traces_sample_rate(r.traces);
+    }
+    let guard = sentry::init((dsn, options));
+    let Some(client) = sentry::Hub::current().client() else {
+        return Err("the client did not start".to_string());
+    };
+    Ok(Reporter(Some((client, guard))))
 }
 
 /// 「[Opus 5.5] Reports the Error a person was shown, whole.」
@@ -117,8 +129,9 @@ mod tests {
     fn an_error_leaves_whole_and_so_does_a_failure_that_is_not_yet_one() {
         let held = Arc::new(Held::default());
         let dsn = ["https://key", "sentry.invalid/1"].join("\u{40}");
-        let _open = report(Reporting { dsn, transport: Some(Arc::new(held.clone())), ..Reporting::default() }).expect("it starts");
+        let open = report(Reporting { dsn, transport: Some(Arc::new(held.clone())), ..Reporting::default() }).expect("it starts");
         let error = HERE.make(What::new(Severity::Error, "vault", "the notes were not read", "the node is gone"));
+        assert!(std::thread::scope(|on| on.spawn(|| open.client().is_some()).join().expect("joined")));
         shown(&error);
         failed(&std::io::Error::other("it broke"));
         let all = held.0.lock().expect("held").join("\n");

@@ -6,10 +6,31 @@ import * as Sentry from "@sentry/cloudflare"
 /** 「[Opus 5.5] How a Worker reports, read from what it is bound to.」 */
 export type Reporting<Env> = (env: Env) => { dsn: string | undefined; environment: string; traces: number; logs: boolean }
 
-function options<Env>(reporting: Reporting<Env>) {
+export const NOTHING_OF_A_PERSON = {
+  userInfo: false,
+  cookies: false,
+  httpHeaders: false,
+  httpBodies: [],
+  urlQueryParams: false,
+  graphQL: { document: false, variables: false },
+  genAI: { inputs: false, outputs: false },
+  mcp: { inputs: false, outputs: false },
+  databaseQueryData: false,
+  queues: false,
+  stackFrameVariables: false,
+} satisfies Sentry.CloudflareOptions["dataCollection"]
+
+export function options<Env>(reporting: Reporting<Env>) {
   return (env: Env) => {
     const r = reporting(env)
-    return { dsn: r.dsn, environment: r.environment, tracesSampleRate: r.traces, enableLogs: r.logs, sendDefaultPii: false }
+    return {
+      dsn: r.dsn,
+      environment: r.environment,
+      tracesSampleRate: r.traces,
+      // 「[Opus 5.5] The SDK sends logs unless each is dropped, and collects what a person sent unless told not to.」
+      ...(r.logs ? {} : { beforeSendLog: () => null }),
+      dataCollection: NOTHING_OF_A_PERSON,
+    } satisfies Sentry.CloudflareOptions
   }
 }
 

@@ -23,11 +23,16 @@ test("an Error leaves whole, and so does a failure that is not yet one", async (
         }),
     }),
   ).toBe(true)
-  const error = from("page").make({ severity: "error", context: { surface: "vault", region: "notes" }, title: "the notes were not read", why: "the node is gone" })
+  const error = from("page").make({ severity: "error", context: { surface: "vault", region: "notes", anchor: { x: 10, y: 20 } }, title: "the notes were not read", why: "the node is gone" })
   shown(error)
   failed("[page] it broke", "page", { at: 1 })
   await flush(2000)
   const all = sent.join("\n")
+  expect(all).toContain('"anchor":{"x":10,"y":20}')
+  expect(report({ dsn: "", release: "r", environment: "e" })).toBe(false)
+  failed("[page] after the dsn was taken away", "page", {})
+  await flush(200)
+  expect(sent.join("\n")).not.toContain("taken away")
   expect(all).toContain("the notes were not read")
   expect(all).toContain("the node is gone")
   expect(all).toContain(error.id)
