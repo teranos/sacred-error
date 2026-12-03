@@ -4,7 +4,7 @@
  *
  * Set `.error` to a decoded `SacredError`. The block places itself at the
  * cursor the failure carries, and flips corner rather than leaving the
- * viewport.
+ * 「[Opus 5.5] viewport.」
  */
 
 import type { SacredError, Severity } from "./error"
