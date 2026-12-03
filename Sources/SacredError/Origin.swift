@@ -46,11 +46,14 @@ public struct What: Sendable {
 /// 「[Fable 5.2] named once, and every Error it makes carries that name as its source.」
 public final class Origin: @unchecked Sendable {
     private let name: String
+    private let defined: Bool
     private let lock = NSLock()
     private var made: UInt64 = 0
 
-    public init(_ name: String) {
+    /// 「[Opus 5.5] `defined` makes its Errors in the shape of error.proto. Whoever it sends them to reads that shape first.」
+    public init(_ name: String, defined: Bool = false) {
         self.name = name
+        self.defined = defined
     }
 
     /// 「[Fable 5.2] The Error of something that broke here. The id, the time, the」
@@ -77,7 +80,7 @@ public final class Origin: @unchecked Sendable {
             e.severity = .panic
             if e.context.surface.isEmpty { e.context.surface = name }
         }
-        return e
+        return defined ? e.defined : e
     }
 
     /// 「[Fable 5.2] What the layer this one asked answered with, when it failed. The」

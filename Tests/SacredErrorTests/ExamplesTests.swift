@@ -54,7 +54,7 @@ final class ExamplesTests: XCTestCase {
         for (name, given) in all where !name.hasSuffix(".reads.json") {
             let e = try JSONDecoder().decode(SacredError.self, from: Data(given.utf8))
             let reads = try XCTUnwrap(all[name.replacingOccurrences(of: ".json", with: ".reads.json")])
-            XCTAssertEqual(view(e), try json(reads), name)
+            XCTAssertEqual(view(e.defined), try json(reads), name)
             XCTAssertEqual(try crossed(e), try json(given), name)
 
             let was = NSMutableDictionary(dictionary: try json(given))
@@ -81,6 +81,22 @@ final class ExamplesTests: XCTestCase {
             let again = try JSONDecoder().decode(SacredError.self, from: try JSONEncoder().encode(placed))
             XCTAssertEqual(again.context.anchor, placed.context.anchor, "\(name): its place did not cross")
         }
+    }
+
+    func testAnOriginMakesTheNewShapeOnlyWhenToldTo() throws {
+        var what = What(severity: .warn, context: Context(surface: "s"), title: "t", why: "w")
+        XCTAssertNotNil(try crossed(here.make(what))["context"])
+        let on = Origin("on", defined: true)
+        let made = on.make(what)
+        let out = try crossed(made)
+        XCTAssertNil(out["context"])
+        XCTAssertEqual(out["severity"] as? String, "SEVERITY_WARN")
+        XCTAssertNotNil(out["at"])
+        XCTAssertEqual(made.source, "on")
+        XCTAssertEqual(made.why, "w")
+        XCTAssertTrue(try XCTUnwrap(made.location).contains("ExamplesTests"))
+        what.requiresReload = true
+        XCTAssertTrue(on.make(what).requiresReload)
     }
 
     func testEveryRefusedExampleIsKeptWhole() throws {

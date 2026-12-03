@@ -91,15 +91,14 @@ type wire struct {
 }
 
 // 「[Fable 5.2] What its maker put there, read and never written.」
-func (e Error) ID() string           { return e.w.ID }
-func (e Error) Severity() Severity   { return e.w.Severity }
-func (e Error) Title() string        { return e.w.Title }
-func (e Error) Raw() string          { return e.w.Raw }
-func (e Error) At() string           { return e.w.At }
-func (e Error) FFICall() string      { return e.w.FFICall }
-func (e Error) JSStack() string      { return e.w.JSStack }
-func (e Error) RawStderr() string    { return e.w.RawStderr }
-func (e Error) RequiresReload() bool { return e.w.RequiresReload }
+func (e Error) ID() string         { return e.w.ID }
+func (e Error) Severity() Severity { return e.w.Severity }
+func (e Error) Title() string      { return e.w.Title }
+func (e Error) Raw() string        { return e.w.Raw }
+func (e Error) At() string         { return e.w.At }
+func (e Error) FFICall() string    { return e.w.FFICall }
+func (e Error) JSStack() string    { return e.w.JSStack }
+func (e Error) RawStderr() string  { return e.w.RawStderr }
 
 // 「[Fable 5.2] Context is where it happened, as a copy: the cursor it points at is not」
 // 「[Fable 5.2] the Error's own, so writing through it changes nothing.」

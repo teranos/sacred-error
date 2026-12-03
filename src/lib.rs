@@ -147,7 +147,7 @@ impl Error {
     }
     #[must_use]
     pub fn requires_reload(&self) -> bool {
-        self.w.requires_reload
+        self.w.requires_reload || (self.given.is_some() && self.w.code == Some(Code::reload()))
     }
 
     // "each step in the thread should only say their thing, nothing more"
@@ -184,6 +184,7 @@ pub struct Origin {
     name: &'static str,
     clock: fn() -> String,
     made: AtomicU64,
+    defined: bool,
 }
 
 /// 「[Fable 5.2] What the layer where it broke knows, and only that.」
@@ -201,6 +202,8 @@ pub struct What {
     pub path: Option<String>,
     /// 「[Fable 5.2] The payload that failed, whole.」
     pub raw: Option<String>,
+    /// 「[Opus 5.5] What led up to it, as the layer where it broke knows it.」
+    pub trace: Vec<String>,
     pub ffi_call: Option<String>,
     /// 「[Fable 5.2] Where in the code, when it is not the line that calls `make`:」
     /// 「[Fable 5.2] a panic's own location.」
@@ -230,6 +233,7 @@ impl What {
             code: None,
             path: None,
             raw: None,
+            trace: Vec::new(),
             ffi_call: None,
             location: None,
             js_stack: None,
@@ -247,7 +251,16 @@ impl Origin {
             name,
             clock,
             made: AtomicU64::new(0),
+            defined: false,
         }
+    }
+
+    /// 「[Opus 5.5] The origin, making its Errors in the shape of error.proto. Whoever it」
+    /// 「[Opus 5.5] sends them to reads that shape first.」
+    #[must_use]
+    pub const fn defined(mut self) -> Self {
+        self.defined = true;
+        self
     }
 
     /// 「[Fable 5.2] The Error of something that broke here. The id, the time, the」
@@ -273,7 +286,7 @@ impl Origin {
             why: what.why,
             code: what.code,
             path: what.path,
-            trace: Vec::new(),
+            trace: what.trace,
             raw: what.raw,
             at,
             source: Some(self.name.to_string()),
@@ -292,7 +305,11 @@ impl Origin {
                 w.context.surface = self.name.to_string();
             }
         }
-        Error { w, given: None }
+        let made = Error { w, given: None };
+        if self.defined {
+            return made.defined();
+        }
+        made
     }
 
     /// 「[Fable 5.2] What the layer this one asked answered with, when it failed. The」
@@ -474,6 +491,12 @@ pub struct Code {
 }
 
 impl Code {
+    /// 「[Opus 5.5] The code of an Error a person gets past by reloading the page.」
+    #[must_use]
+    pub fn reload() -> Self {
+        Self::new("laye", "RELOAD_REQUIRED")
+    }
+
     pub fn new(domain: impl Into<String>, reason: impl Into<String>) -> Self {
         Self {
             domain: domain.into(),

@@ -106,6 +106,15 @@ impl Error {
         if let Some(stderr) = self.w.raw_stderr.as_ref().filter(|s| !s.is_empty()) {
             lines.push(Link { source: "stderr".into(), ..line(stderr) });
         }
+        if let Some(stack) = self.w.js_stack.as_ref().filter(|s| !s.is_empty()) {
+            lines.push(Link { source: "js_stack".into(), ..line(stack) });
+        }
+        if !self.w.at.is_empty() && !a_time(&self.w.at) {
+            lines.push(Link { source: "at".into(), ..line(&self.w.at) });
+        }
+        if self.w.requires_reload && self.w.code.is_some() {
+            lines.push(Link { source: "requires_reload".into(), ..line(&"true".to_string()) });
+        }
         lines
     }
 
@@ -113,6 +122,52 @@ impl Error {
     #[must_use]
     pub fn passed(&self) -> Vec<Link> {
         self.given.as_ref().map(|g| g.passed.clone()).unwrap_or_default()
+    }
+
+    /// 「[Opus 5.5] The Error in the shape of error.proto, and itself when it is in it. What」
+    /// 「[Opus 5.5] the shape has no field for stands in before.」
+    #[must_use]
+    pub fn defined(self) -> Self {
+        if self.given.is_some() {
+            return self;
+        }
+        let mut said = Map::new();
+        said.insert("id".into(), self.w.id.clone().into());
+        let severity = match self.w.severity {
+            Severity::Info => "SEVERITY_INFO",
+            Severity::Warn => "SEVERITY_WARN",
+            Severity::Error => "SEVERITY_ERROR",
+            Severity::Panic => "SEVERITY_PANIC",
+        };
+        said.insert("severity".into(), severity.into());
+        if a_time(&self.w.at) {
+            said.insert("at".into(), self.w.at.clone().into());
+        }
+        said.insert("title".into(), self.w.title.clone().into());
+        said.insert("surface".into(), self.w.context.surface.clone().into());
+        let code = self.w.code.clone().or_else(|| self.w.requires_reload.then(Code::reload));
+        if let Some(code) = code {
+            said.insert("code".into(), serde_json::json!({ "domain": code.domain, "reason": code.reason }));
+        }
+        for (name, list) in [("chain", self.chain()), ("before", self.before())] {
+            if !list.is_empty() {
+                said.insert(name.into(), serde_json::json!(list));
+            }
+        }
+        for (name, word) in [
+            ("region", &self.w.context.region),
+            ("path", &self.w.path),
+            ("raw", &self.w.raw),
+            ("call", &self.w.ffi_call),
+        ] {
+            if let Some(word) = word.as_ref().filter(|w| name == "path" || !w.is_empty()) {
+                said.insert(name.into(), word.clone().into());
+            }
+        }
+        if let Some(at) = self.w.context.anchor {
+            said.insert("anchor".into(), serde_json::json!({ "x": at.x, "y": at.y }));
+        }
+        Error::of(said).unwrap_or(self)
     }
 
     pub(crate) fn hopped(mut self, caller: &Location<'_>, hop: String) -> Self {
@@ -429,7 +484,7 @@ mod tests {
             let e: Error = serde_json::from_str(given).unwrap_or_else(|why| panic!("{name}: {why}"));
             let reads = name.replace(".json", ".reads.json");
             let reads = &all.iter().find(|(n, _)| *n == reads).unwrap().1;
-            assert_eq!(floats(view(&e)), json(reads), "{name}");
+            assert_eq!(floats(view(&e.clone().defined())), json(reads), "{name}");
             let crossed = serde_json::to_string(&e).unwrap();
             assert_eq!(json(&crossed), json(given), "{name}");
 
@@ -469,6 +524,28 @@ mod tests {
         let said = serde_json::to_string(&e.as_a2a().unwrap()).unwrap();
         let back = HERE.receive_a2a("peer", &said);
         assert_eq!(json(&serde_json::to_string(&back).unwrap()), json(&given));
+    }
+
+    #[test]
+    fn an_origin_makes_the_new_shape_only_when_told_to() {
+        static ON: Origin = Origin::new("on", || "2026-12-03T10:00:00Z".to_string()).defined();
+        let what = || crate::What::new(Severity::Warn, "s", "t", "w");
+        let off = serde_json::to_value(HERE.make(what())).unwrap();
+        assert_eq!(off["context"]["surface"], "s");
+        let made = ON.make(what());
+        let on = serde_json::to_value(&made).unwrap();
+        assert!(on.get("context").is_none());
+        assert_eq!(on["severity"], "SEVERITY_WARN");
+        assert_eq!(on["at"], "2026-12-03T10:00:00Z");
+        assert_eq!((made.source(), made.why()), (Some("on"), "w"));
+        assert!(made.location().unwrap().contains("given.rs"));
+        let mut led = what();
+        led.trace = vec!["asked S3".into()];
+        assert_eq!(ON.make(led.clone()).before()[0].message, "asked S3");
+        assert_eq!(HERE.make(led).trace(), ["asked S3"]);
+        let mut dead = what();
+        dead.requires_reload = true;
+        assert!(ON.make(dead).requires_reload());
     }
 
     #[test]

@@ -73,7 +73,7 @@ func TestEveryExampleIsReadAndPassedOnWhole(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var e Error
 			require.NoError(t, json.Unmarshal([]byte(given), &e))
-			reads, err := json.Marshal(view(e))
+			reads, err := json.Marshal(view(e.Defined()))
 			require.NoError(t, err)
 			assert.JSONEq(t, all[strings.TrimSuffix(name, ".json")+".reads.json"], string(reads))
 
@@ -140,4 +140,27 @@ func TestAnErrorOfTheProtoCrossesA2A(t *testing.T) {
 	back, err := json.Marshal(here.ReceiveA2A("peer", string(b)))
 	require.NoError(t, err)
 	assert.JSONEq(t, given, string(back))
+}
+
+// 「[Opus 5.5] What is made is in the shape before until its origin is told otherwise.」
+func TestAnOriginMakesTheNewShapeOnlyWhenToldTo(t *testing.T) {
+	what := What{Severity: Warn, Context: Context{Surface: "s"}, Title: "t", Why: "w", Raw: "r"}
+	crossed, err := json.Marshal(From("off").Make(what))
+	require.NoError(t, err)
+	assert.Contains(t, string(crossed), `"context"`)
+
+	made := From("on").Defined().Make(what)
+	crossed, err = json.Marshal(made)
+	require.NoError(t, err)
+	assert.NotContains(t, string(crossed), `"context"`)
+	assert.Contains(t, string(crossed), `"SEVERITY_WARN"`)
+	require.Len(t, made.Chain(), 1)
+	assert.Equal(t, "on", made.Source())
+	assert.Equal(t, "w", made.Why())
+	assert.Contains(t, made.Location(), "TestAnOriginMakes")
+	assert.True(t, aTime(made.At()))
+
+	dead := From("on").Defined().Make(What{Severity: Panic, Context: Context{Surface: "s"}, Title: "t", RequiresReload: true})
+	assert.True(t, dead.RequiresReload())
+	assert.Equal(t, Panic, From("on").Defined().Make(What{}).Severity())
 }

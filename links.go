@@ -56,8 +56,8 @@ func (e *Error) readDefined(b []byte, present map[string]json.RawMessage) error 
 	}
 	w.Severity = severities[severity]
 	if said, there := present["at"]; there && string(said) != "null" {
-		if _, err := time.Parse(time.RFC3339Nano, at); err != nil {
-			return Wrap(err, "at is not a time")
+		if !aTime(at) {
+			return New("at is not a time")
 		}
 	}
 	w.At = at
@@ -141,6 +141,15 @@ func (e Error) Before() []Link {
 	if e.w.RawStderr != "" {
 		before = append(before, Link{Source: "stderr", Message: e.w.RawStderr})
 	}
+	if e.w.JSStack != "" {
+		before = append(before, Link{Source: "js_stack", Message: e.w.JSStack})
+	}
+	if e.w.At != "" && !aTime(e.w.At) {
+		before = append(before, Link{Source: "at", Message: e.w.At})
+	}
+	if e.w.RequiresReload && e.w.Code != nil {
+		before = append(before, Link{Source: "requires_reload", Message: "true"})
+	}
 	return before
 }
 
@@ -218,4 +227,61 @@ func written(value any) json.RawMessage {
 		panic(err) // 「[Opus 5.5] text, numbers and what was already JSON」
 	}
 	return b
+}
+
+// 「[Opus 5.5] Reload is the code of an Error a person gets past by reloading the page.」
+var Reload = Code{Domain: "laye", Reason: "RELOAD_REQUIRED"}
+
+// 「[Opus 5.5] RequiresReload is whether reloading the page is what gets past it.」
+func (e Error) RequiresReload() bool {
+	return e.w.RequiresReload || e.given != nil && e.w.Code != nil && *e.w.Code == Reload
+}
+
+func aTime(at string) bool {
+	_, err := time.Parse(time.RFC3339Nano, at)
+	return err == nil
+}
+
+// 「[Opus 5.5] Defined is e in the shape of error.proto, and e itself when it is in it. What the」
+// 「[Opus 5.5] shape has no field for stands in before.」
+func (e Error) Defined() Error {
+	if e.given != nil || e.w.unmade() != "" {
+		return e
+	}
+	said := map[string]any{"id": e.w.ID, "title": e.w.Title, "surface": e.w.Context.Surface}
+	for label, severity := range severities {
+		if severity == e.w.Severity {
+			said["severity"] = label
+		}
+	}
+	if aTime(e.w.At) {
+		said["at"] = e.w.At
+	}
+	for name, word := range map[string]string{"region": e.w.Context.Region, "raw": e.w.Raw, "call": e.w.FFICall} {
+		if word != "" {
+			said[name] = word
+		}
+	}
+	for name, links := range map[string][]Link{"chain": e.Chain(), "before": e.Before()} {
+		if len(links) > 0 {
+			said[name] = links
+		}
+	}
+	if e.w.Code != nil {
+		said["code"] = *e.w.Code
+	} else if e.w.RequiresReload {
+		said["code"] = Reload
+	}
+	if e.w.Context.Anchor != nil {
+		said["anchor"] = *e.w.Context.Anchor
+	}
+	if e.w.Path != nil {
+		said["path"] = *e.w.Path
+	}
+	var made Error
+	b, err := json.Marshal(said)
+	if err != nil || json.Unmarshal(b, &made) != nil {
+		return e
+	}
+	return made
 }

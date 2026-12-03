@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
-import { anchored, asA2A, decode, from, pass, SacredError } from "./error"
+import { anchored, asA2A, decode, defined, from, pass, SacredError } from "./error"
 
 const here = from("here")
 
@@ -36,7 +36,7 @@ describe("every example is read and passed on whole", () => {
     if (name.endsWith(".reads.json")) continue
     test(name, () => {
       const e = decode(JSON.parse(given))
-      expect(view(e)).toEqual(JSON.parse(read.get(name.replace(".json", ".reads.json"))!))
+      expect(view(defined(e))).toEqual(JSON.parse(read.get(name.replace(".json", ".reads.json"))!))
       expect(JSON.parse(JSON.stringify(e))).toEqual(JSON.parse(given))
 
       const was = JSON.parse(given)
@@ -70,4 +70,19 @@ describe("every refused example is kept whole", () => {
 test("an Error of the proto crosses A2A whole", () => {
   const given = JSON.parse(read.get("new-full.json")!)
   expect(JSON.parse(JSON.stringify(here.receiveA2A("peer", JSON.stringify(asA2A(decode(given))))))).toEqual(given)
+})
+
+test("an origin makes the new shape only when told to", () => {
+  const what = { severity: "warn", context: { surface: "s" }, title: "t", why: "w" } as const
+  expect(JSON.parse(JSON.stringify(here.make(what))).context).toEqual({ surface: "s" })
+  const on = from("on", { defined: true })
+  const made = on.make(what)
+  const crossed = JSON.parse(JSON.stringify(made))
+  expect(crossed.context).toBeUndefined()
+  expect(crossed.severity).toBe("SEVERITY_WARN")
+  expect(crossed.chain[0].source).toBe("on")
+  expect(made.why).toBe("w")
+  expect(made.location).toContain("examples.test.ts")
+  expect(on.make({ ...what, requires_reload: true }).requires_reload).toBe(true)
+  expect(on.receive("peer", "<html>").title).toBe("peer did not answer with an Error")
 })

@@ -402,7 +402,9 @@ void everyExampleIsReadAndPassedOnWhole()
         char[300] readsName = void;
         snprintf(readsName.ptr, readsName.length, "%.*s.reads.json", cast(int) name.length - 5, name.ptr);
         auto reads = held(folder, readsName.ptr);
+        auto came = here.receive("peer", given);
         auto e = here.receive("peer", given);
+        auto shaped = defined(came);
         auto want = here.receive("peer", reads);
         printf("%s\n", entry.d_name.ptr);
         assert(eq(e.id, want.id), "its id");
@@ -412,7 +414,16 @@ void everyExampleIsReadAndPassedOnWhole()
         assert(e.context.placed == want.context.placed, "its anchor");
         assert(!e.context.placed || e.context.anchor == want.context.anchor, "its anchor's place");
         assert(want.at.length == 0 || eq(e.at, want.at), "its time");
-        assert(eq(e.code.domain, want.code.domain) && eq(e.code.reason, want.code.reason), "its code");
+        assert(eq(shaped.code.domain, want.code.domain) && eq(shaped.code.reason, want.code.reason), "its code");
+        assert(shaped.made && eq(shaped.id, want.id) && eq(shaped.title, want.title) && shaped.severity == want.severity);
+        assert(eq(shaped.at, want.at) && eq(shaped.raw, want.raw) && eq(shaped.ffiCall, want.ffiCall));
+        assert(alike(shaped.chain, want.chain) && alike(shaped.before, want.before) && alike(shaped.passed, want.passed));
+        assert(shaped.context.placed == want.context.placed && shaped.context.anchor == want.context.anchor);
+        assert(eq(shaped.context.region, want.context.region) && eq(shaped.path, want.path));
+        assert((shaped.path is null) == (want.path is null));
+        assert(shaped.requiresReload == (eq(want.code.reason, reload.reason) && eq(want.code.domain, reload.domain)));
+        came.release();
+        shaped.release();
         assert((e.path is null) == (want.path is null) && eq(e.path, want.path), "its path");
         assert(eq(e.raw, want.raw) && eq(e.ffiCall, want.ffiCall), "its raw or its call");
         assert(alike(e.chain, want.chain), "its chain");
@@ -491,8 +502,37 @@ void everyRefusedExampleIsKeptWhole(const(char)* folder)
     assert(n > 0, "no example was read");
 }
 
+/// 「[Opus 5.5] What is made is in the shape before until its origin is told otherwise.」
+void anOriginMakesTheNewShapeOnlyWhenToldTo()
+{
+    What what;
+    what.severity = Severity.warn;
+    what.context.surface = "s";
+    what.title = "t";
+    what.why = "w";
+    auto off = here.make(what);
+    auto text = off.json();
+    assert(holds(text, `"context"`));
+    free(text.ptr);
+    off.release();
+    auto on = Origin("on", null);
+    on.defined = true;
+    auto made = on.make(what);
+    text = made.json();
+    assert(!holds(text, `"context"`) && holds(text, `"SEVERITY_WARN"`));
+    assert(made.chain.length == 1 && eq(made.chain[0].source, "on") && eq(made.why, "w"));
+    assert(holds(made.location, "sacred_error_test.d:"));
+    free(text.ptr);
+    made.release();
+    what.requiresReload = true;
+    auto dead = on.make(what);
+    assert(dead.requiresReload);
+    dead.release();
+}
+
 extern (C) int main()
 {
+    anOriginMakesTheNewShapeOnlyWhenToldTo();
     everyExampleIsReadAndPassedOnWhole();
     everyRefusedExampleIsKeptWhole("examples/refused");
     everyRefusedExampleIsKeptWhole("examples/twice");
@@ -508,6 +548,6 @@ extern (C) int main()
     whatIsWrittenIsWhatIsRead();
     whatTheReaderRefusesAndKeeps();
     aNumberIsReadAndWrittenInNoLocale();
-    printf("15 passed\n");
+    printf("16 passed\n");
     return 0;
 }
