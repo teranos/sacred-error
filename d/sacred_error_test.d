@@ -421,7 +421,7 @@ void everyExampleIsReadAndPassedOnWhole()
         assert(shaped.context.placed == want.context.placed && shaped.context.anchor == want.context.anchor);
         assert(eq(shaped.context.region, want.context.region) && eq(shaped.path, want.path));
         assert((shaped.path is null) == (want.path is null));
-        assert(shaped.requiresReload == (eq(want.code.reason, reload.reason) && eq(want.code.domain, reload.domain)));
+        assert(shaped.requiresReload == e.requiresReload && shaped.requiresReload == want.requiresReload);
         came.release();
         shaped.release();
         assert((e.path is null) == (want.path is null) && eq(e.path, want.path), "its path");
@@ -528,6 +528,10 @@ void anOriginMakesTheNewShapeOnlyWhenToldTo()
     auto dead = on.make(what);
     assert(dead.requiresReload);
     dead.release();
+    what.code = Code("d", "R");
+    auto coded = on.make(what);
+    assert(coded.requiresReload && eq(coded.code.reason, "R"), "a code of its own lost the reload");
+    coded.release();
 }
 
 extern (C) int main()

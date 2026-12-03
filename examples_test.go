@@ -2,6 +2,7 @@ package sacred
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,4 +164,14 @@ func TestAnOriginMakesTheNewShapeOnlyWhenToldTo(t *testing.T) {
 	dead := From("on").Defined().Make(What{Severity: Panic, Context: Context{Surface: "s"}, Title: "t", RequiresReload: true})
 	assert.True(t, dead.RequiresReload())
 	assert.Equal(t, Panic, From("on").Defined().Make(What{}).Severity())
+
+	coded := From("on").Defined().Make(What{Severity: Err, Context: Context{Surface: "s"}, Title: "t", Code: Code{Domain: "d", Reason: "R"}, RequiresReload: true})
+	code, _ := coded.Code()
+	assert.Equal(t, Code{Domain: "d", Reason: "R"}, code)
+	assert.True(t, coded.RequiresReload(), "a code of its own lost the reload")
+	assert.False(t, made.RequiresReload())
+
+	nowhere := From("on").Defined().Make(What{Severity: Err, Context: Context{Surface: "s", Anchor: &Anchor{X: math.Inf(1)}}, Title: "t"})
+	assert.Equal(t, "t", nowhere.Title())
+	assert.Nil(t, nowhere.Context().Anchor)
 }

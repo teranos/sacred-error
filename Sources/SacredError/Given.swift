@@ -159,7 +159,7 @@ extension SacredError {
             if let word, !word.isEmpty { m[name] = .string(word) }
         }
         if let path { m["path"] = .string(path) }
-        if let anchor = context.anchor { m["anchor"] = .object(["x": .double(anchor.x), "y": .double(anchor.y)]) }
+        if let anchor = context.anchor, anchor.x.isFinite, anchor.y.isFinite { m["anchor"] = .object(["x": .double(anchor.x), "y": .double(anchor.y)]) }
         return (try? SacredError(.object(m))) ?? self
     }
 
@@ -194,7 +194,7 @@ extension SacredError {
             source: chain.first.flatMap { $0.source.isEmpty ? nil : $0.source }, ffiCall: try said("call"),
             location: chain.first.flatMap { $0.location.isEmpty ? nil : $0.location }, code: code,
             path: try Self.text(m, "path"))
-        requiresReload = code == Code.reload
+        requiresReload = code == Code.reload || before.contains(Link(source: "requires_reload", message: "true"))
         given = Given(members: m, chain: chain, before: before, passed: passed)
         if let missing = unmade { throw NotTheShape(why: missing) }
     }

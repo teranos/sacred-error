@@ -97,6 +97,12 @@ final class ExamplesTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(made.location).contains("ExamplesTests"))
         what.requiresReload = true
         XCTAssertTrue(on.make(what).requiresReload)
+        what.code = Code(domain: "d", reason: "R")
+        XCTAssertEqual(on.make(what).code, what.code)
+        XCTAssertTrue(on.make(what).requiresReload)
+        XCTAssertFalse(made.requiresReload)
+        what.context.anchor = Anchor(x: .infinity, y: 1)
+        XCTAssertNil(on.make(what).context.anchor)
     }
 
     func testEveryRefusedExampleIsKeptWhole() throws {

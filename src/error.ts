@@ -107,8 +107,10 @@ export class SacredError {
   get js_stack(): string | undefined { return this.#w.js_stack }
   get raw_stderr(): string | undefined { return this.#w.raw_stderr }
   get requires_reload(): boolean {
-    const code = this.#given && this.#w.code
-    return this.#w.requires_reload === true || (code?.domain === RELOAD.domain && code.reason === RELOAD.reason)
+    if (!this.#links) return this.#w.requires_reload === true
+    const code = this.#w.code
+    if (code?.domain === RELOAD.domain && code.reason === RELOAD.reason) return true
+    return this.#links.before.some((link) => link.source === "requires_reload" && link.message === "true" && !link.location)
   }
 
   /** Why: outermost first, root cause last. In the shape before, the why is one link. */
@@ -249,7 +251,8 @@ export function defined(error: SacredError): SacredError {
   if (error.chain.length) given.chain = error.chain
   if (error.before.length) given.before = error.before
   if (error.context.region) given.region = error.context.region
-  if (error.context.anchor) given.anchor = error.context.anchor
+  const place = error.context.anchor
+  if (place && Number.isFinite(place.x) && Number.isFinite(place.y)) given.anchor = place
   if (error.path !== undefined) given.path = error.path
   if (error.raw) given.raw = error.raw
   if (error.ffi_call) given.call = error.ffi_call

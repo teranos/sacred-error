@@ -147,7 +147,7 @@ impl Error {
     }
     #[must_use]
     pub fn requires_reload(&self) -> bool {
-        self.w.requires_reload || (self.given.is_some() && self.w.code == Some(Code::reload()))
+        self.w.requires_reload || self.reloads()
     }
 
     // "each step in the thread should only say their thing, nothing more"

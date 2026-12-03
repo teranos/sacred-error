@@ -118,6 +118,17 @@ impl Error {
         lines
     }
 
+    /// 「[Opus 5.5] Whether an Error of error.proto needs the reload: its code says so, or the link」
+    /// 「[Opus 5.5] that stands in before of one with a code of its own.」
+    pub(crate) fn reloads(&self) -> bool {
+        self.given.as_ref().is_some_and(|given| {
+            self.w.code == Some(Code::reload())
+                || given.before.iter().any(|l| {
+                    l.source == "requires_reload" && l.message == "true" && l.location.is_empty()
+                })
+        })
+    }
+
     /// 「[Opus 5.5] Each layer it crossed afterwards.」
     #[must_use]
     pub fn passed(&self) -> Vec<Link> {
@@ -164,7 +175,8 @@ impl Error {
                 said.insert(name.into(), word.clone().into());
             }
         }
-        if let Some(at) = self.w.context.anchor {
+        let finite = |at: &Anchor| at.x.is_finite() && at.y.is_finite();
+        if let Some(at) = self.w.context.anchor.filter(finite) {
             said.insert("anchor".into(), serde_json::json!({ "x": at.x, "y": at.y }));
         }
         Error::of(said).unwrap_or(self)
@@ -545,7 +557,15 @@ mod tests {
         assert_eq!(HERE.make(led).trace(), ["asked S3"]);
         let mut dead = what();
         dead.requires_reload = true;
-        assert!(ON.make(dead).requires_reload());
+        assert!(ON.make(dead.clone()).requires_reload());
+        dead.code = Some(Code::new("d", "R"));
+        let coded = ON.make(dead);
+        assert_eq!(coded.code(), Some(&Code::new("d", "R")));
+        assert!(coded.requires_reload(), "a code of its own lost the reload");
+        assert!(!made.requires_reload());
+        let mut nowhere = what();
+        nowhere.context.anchor = Some(Anchor { x: f64::INFINITY, y: 1.0 });
+        assert_eq!(ON.make(nowhere).context().anchor, None);
     }
 
     #[test]

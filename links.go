@@ -7,6 +7,8 @@ package sacred
 import (
 	"encoding/json"
 	"maps"
+	"math"
+	"slices"
 	"strings"
 	"time"
 )
@@ -148,7 +150,7 @@ func (e Error) Before() []Link {
 		before = append(before, Link{Source: "at", Message: e.w.At})
 	}
 	if e.w.RequiresReload && e.w.Code != nil {
-		before = append(before, Link{Source: "requires_reload", Message: "true"})
+		before = append(before, reloads)
 	}
 	return before
 }
@@ -234,7 +236,17 @@ var Reload = Code{Domain: "laye", Reason: "RELOAD_REQUIRED"}
 
 // 「[Opus 5.5] RequiresReload is whether reloading the page is what gets past it.」
 func (e Error) RequiresReload() bool {
-	return e.w.RequiresReload || e.given != nil && e.w.Code != nil && *e.w.Code == Reload
+	if e.given == nil {
+		return e.w.RequiresReload
+	}
+	return e.w.Code != nil && *e.w.Code == Reload || slices.Contains(e.links.before, reloads)
+}
+
+// 「[Opus 5.5] reloads stands in before of an Error that has a code of its own and needs the reload.」
+var reloads = Link{Source: "requires_reload", Message: "true"}
+
+func finite(at Anchor) bool {
+	return !math.IsNaN(at.X) && !math.IsInf(at.X, 0) && !math.IsNaN(at.Y) && !math.IsInf(at.Y, 0)
 }
 
 func aTime(at string) bool {
@@ -272,7 +284,7 @@ func (e Error) Defined() Error {
 	} else if e.w.RequiresReload {
 		said["code"] = Reload
 	}
-	if e.w.Context.Anchor != nil {
+	if e.w.Context.Anchor != nil && finite(*e.w.Context.Anchor) {
 		said["anchor"] = *e.w.Context.Anchor
 	}
 	if e.w.Path != nil {

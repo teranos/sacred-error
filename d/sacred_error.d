@@ -1519,6 +1519,10 @@ struct Reader
             return fail("it has no severity");
         p.given = t;
         p.requiresReload = same(p.code.domain, reload.domain) && same(p.code.reason, reload.reason);
+        // 「[Opus 5.5] One with a code of its own says it in before.」
+        foreach (ref link; p.before)
+            if (same(link.source, "requires_reload") && same(link.message, "true") && link.location.length == 0)
+                p.requiresReload = true;
         return true;
     }
 

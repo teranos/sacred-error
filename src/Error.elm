@@ -307,7 +307,7 @@ decodeDefined =
                     |> with (D.succeed l.chain)
                     |> with (D.succeed l.before)
                     |> with (D.succeed l.passed)
-                    |> D.map (\e -> { e | requiresReload = e.code == Just reload })
+                    |> D.map (\e -> { e | requiresReload = e.code == Just reload || List.member (Link "requires_reload" "" "true") e.before })
             )
 
 
