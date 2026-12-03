@@ -4,7 +4,7 @@
  *
  * Set `.error` to a decoded `SacredError`. The block places itself at the
  * cursor the failure carries, and flips corner rather than leaving the
- * viewport. See ERROR.md § Visual contract.
+ * viewport.
  */
 
 import type { SacredError, Severity } from "./error"
@@ -16,7 +16,7 @@ const RIBBON: Record<Severity, string> = {
   panic: "#f0f",
 }
 
-/* From ERROR.md. Saturated enough to be impossible to miss without being
+/* Saturated enough to be impossible to miss without being
    unreadable, and it does not vary by product — this is a diagnostic
    surface, not a brand one. */
 const SHEET = `

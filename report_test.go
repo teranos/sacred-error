@@ -39,7 +39,7 @@ func TestABinarySpendsOnlyItsOwnBudget(t *testing.T) {
 func TestOnlyWhatWasShownLeavesAndOnceByItsId(t *testing.T) {
 	transport := &sentry.MockTransport{}
 	require.NoError(t, Report(Reporting{
-		Client: sentry.ClientOptions{Dsn: "https://tim@example.com/1", Transport: transport},
+		DSN: "https://tim@example.com/1", Transport: transport,
 		PerDay: 100,
 	}))
 	t.Cleanup(func() {
