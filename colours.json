@@ -1,0 +1,11 @@
+{
+  "ground": "#2a0c0c",
+  "border": "#4a1414",
+  "why": "#dddddd",
+  "trace": "#aaaaaa",
+  "label": "#888888",
+  "info": "#8888ff",
+  "warn": "#ffcc66",
+  "error": "#ff6666",
+  "panic": "#ff00ff"
+}
