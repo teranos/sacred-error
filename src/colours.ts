@@ -9,4 +9,7 @@ export const colours = {
   warn: "#ffcc66",
   error: "#ff6666",
   panic: "#ff00ff",
+  reload: "#ff8888",
+  dismiss: "#6a4a4a",
+  dismissHover: "#bb8888",
 } as const

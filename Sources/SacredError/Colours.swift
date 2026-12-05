@@ -17,6 +17,9 @@ public enum Colours {
     public static let warn = RGB(red: 255 / 255.0, green: 204 / 255.0, blue: 102 / 255.0)
     public static let `error` = RGB(red: 255 / 255.0, green: 102 / 255.0, blue: 102 / 255.0)
     public static let panic = RGB(red: 255 / 255.0, green: 0 / 255.0, blue: 255 / 255.0)
+    public static let reload = RGB(red: 255 / 255.0, green: 136 / 255.0, blue: 136 / 255.0)
+    public static let dismiss = RGB(red: 106 / 255.0, green: 74 / 255.0, blue: 74 / 255.0)
+    public static let dismissHover = RGB(red: 187 / 255.0, green: 136 / 255.0, blue: 136 / 255.0)
 
     /// The colour of an Error of this severity.
     public static func of(_ severity: Severity) -> RGB {

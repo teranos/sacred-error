@@ -9,4 +9,7 @@
   --sacred-warn: #ffcc66;
   --sacred-error: #ff6666;
   --sacred-panic: #ff00ff;
+  --sacred-reload: #ff8888;
+  --sacred-dismiss: #6a4a4a;
+  --sacred-dismissHover: #bb8888;
 }
