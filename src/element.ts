@@ -41,13 +41,13 @@ const SHEET = `
 .title { color: inherit; }
 .why { color: ${colours.why}; }
 .trace { color: ${colours.trace}; padding-left: 1.5em; }
-.reload { color: #f88; }
+.reload { color: ${colours.reload}; }
 
 .dismiss {
   display: block;
   margin-top: 6px;
   text-align: right;
-  color: #6a4a4a;
+  color: ${colours.dismiss};
   font: inherit;
   font-size: 10px;
   background: none;
@@ -55,7 +55,7 @@ const SHEET = `
   padding: 0;
   cursor: pointer;
 }
-.dismiss:hover { color: #b88; }
+.dismiss:hover { color: ${colours.dismissHover}; }
 `
 
 /* Kept off the viewport edge. The anchor is where the cursor was, so the box
