@@ -8,12 +8,13 @@
  */
 
 import type { SacredError, Severity } from "./error"
+import { colours } from "./colours"
 
 const RIBBON: Record<Severity, string> = {
-  info: "#88f",
-  warn: "#fc6",
-  error: "#f66",
-  panic: "#f0f",
+  info: colours.info,
+  warn: colours.warn,
+  error: colours.error,
+  panic: colours.panic,
 }
 
 /* Saturated enough to be impossible to miss without being
@@ -24,8 +25,8 @@ const SHEET = `
 :host([hidden]) { display: none; }
 
 .block {
-  background: #2a0c0c;
-  border: 1px solid #4a1414;
+  background: ${colours.ground};
+  border: 1px solid ${colours.border};
   border-left-width: 3px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
@@ -36,10 +37,10 @@ const SHEET = `
   overflow-wrap: anywhere;
 }
 
-.k { color: #888; }
+.k { color: ${colours.label}; }
 .title { color: inherit; }
-.why { color: #ddd; }
-.trace { color: #aaa; padding-left: 1.5em; }
+.why { color: ${colours.why}; }
+.trace { color: ${colours.trace}; padding-left: 1.5em; }
 .reload { color: #f88; }
 
 .dismiss {

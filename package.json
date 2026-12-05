@@ -9,13 +9,17 @@
     ".": "./src/error.ts",
     "./element": "./src/element.ts",
     "./report": "./src/report.ts",
-    "./cloudflare": "./src/cloudflare.ts"
+    "./cloudflare": "./src/cloudflare.ts",
+    "./colours": "./src/colours.ts",
+    "./colours.css": "./src/colours.css"
   },
   "files": [
     "src/error.ts",
     "src/element.ts",
     "src/report.ts",
-    "src/cloudflare.ts"
+    "src/cloudflare.ts",
+    "src/colours.ts",
+    "src/colours.css"
   ],
   "devDependencies": {
     "happy-dom": "20.0.11",
