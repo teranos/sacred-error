@@ -48,22 +48,25 @@ impl ToNode {
             "Sentry sentry_version=7, sentry_client=sacred-error, sentry_key={}",
             node.public_key()
         );
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(WAITED))
-            .http_status_as_error(false)
-            .build()
-            .into();
         let (to_sentry, done) = (sentry.clone(), pending.clone());
         std::thread::spawn(move || {
+            // 「[Opus 5.5] Made on this thread: a blocking client is not made inside an async runtime, where a binary starts reporting.」
+            let client = reqwest::blocking::Client::builder()
+                .timeout(WAITED)
+                .build()
+                .ok();
             for envelope in taken {
                 let mut whole = Vec::new();
                 let took = envelope.to_writer(&mut whole).is_ok()
-                    && agent
-                        .post(&at)
-                        .header("Content-Type", "application/x-sentry-envelope")
-                        .header("X-Sentry-Auth", &auth)
-                        .send(&whole[..])
-                        .is_ok_and(|answer| answer.status().is_success());
+                    && client.as_ref().is_some_and(|client| {
+                        client
+                            .post(&at)
+                            .header("Content-Type", "application/x-sentry-envelope")
+                            .header("X-Sentry-Auth", &auth)
+                            .body(whole)
+                            .send()
+                            .is_ok_and(|answer| answer.status().is_success())
+                    });
                 if !took {
                     to_sentry.send_envelope(envelope);
                 }

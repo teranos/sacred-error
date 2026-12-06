@@ -19,12 +19,13 @@ serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.140"
 # 「[Opus 5.5] Where an Error is sent from; only a binary that reports takes it. rustls, not」
 # 「[Opus 5.5] native-tls, which Android cannot build.」
-# 「[Opus 5.5] How an error reaches the node before Sentry: a plain blocking request, on a thread of its own.」
-ureq = { version = "3.5", optional = true }
+# 「[Opus 5.5] How an error reaches the node before Sentry: a blocking request, on a thread of its own, with」
+# 「[Opus 5.5] the reqwest sentry already brings, so a consumer pinning its TLS gains none.」
+reqwest = { version = "0.13.2", default-features = false, features = ["blocking"], optional = true }
 sentry = { version = "=0.49.2", default-features = false, features = ["backtrace", "contexts", "logs", "metrics", "panic", "reqwest", "rustls"], optional = true }
 
 [features]
-report = ["dep:sentry", "dep:ureq"]
+report = ["dep:sentry", "dep:reqwest"]
 # 「[Opus 5.5] An app on a device: which build's symbols, and whether a session crashed.」
 report-app = ["report", "sentry/debug-images", "sentry/release-health"]
 # 「[Opus 5.5] A binary whose log is tracing's.」
