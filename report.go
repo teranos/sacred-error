@@ -12,6 +12,9 @@ package sacred
 // 「[Opus 5.5] through Shown is not sent. A binary past its budget spends no other's.」
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"net/http"
 	"sync"
 	"time"
@@ -22,6 +25,12 @@ import (
 
 // 「[Opus 5.5] Reporting is how a binary reports what a person was shown.」
 type Reporting struct {
+	// "so what if that dsn is our own node, and it forwards?"
+	// "no, im saying, it sits next to it, as a 2nd dsn, and we still send to sentry if we cant send to the node"
+	// 「[Opus 5.5] Node is the DSN of the node that keeps every error. What a person was shown goes」
+	// 「[Opus 5.5] there first, whole and without a budget; it goes to DSN only when the node did」
+	// 「[Opus 5.5] not take it. Empty sends to DSN alone.」
+	Node string
 	// 「[Opus 5.5] DSN is where errors are sent. It is handed here and held nowhere else: the」
 	// 「[Opus 5.5] client is made in this package. Empty reports nothing.」
 	DSN string
@@ -66,7 +75,20 @@ type reporter struct {
 	ids       map[string]bool
 	byCaller  map[callerKey]*caller
 	send      func(*sentry.Event)
+	// 「[Opus 5.5] toNode hands one event to the node and says whether the node took it; nil is no node.」
+	toNode func(*sentry.Event) bool
+	// 「[Opus 5.5] goes runs a hand-over to the node away from the one who showed the Error.」
+	goes func(func())
+	// 「[Opus 5.5] handing holds a place for each hand-over under way.」
+	handing chan struct{}
 }
+
+// 「[Opus 5.5] nodeHandings is how many hand-overs to the node may be under way at once. Past」
+// 「[Opus 5.5] it the node is not keeping up, and the event goes to Sentry, as when it is down.」
+const nodeHandings = 64
+
+// 「[Opus 5.5] nodeWaited is how long a hand-over waits for the node to answer.」
+const nodeWaited = 5 * time.Second
 
 // 「[Opus 5.5] caller is what one caller reported today, and what was held back of it.」
 type caller struct {
@@ -83,16 +105,79 @@ var (
 // 「[Opus 5.5] through Shown is dropped before it leaves; what else the binary sends is as」
 // 「[Opus 5.5] its options say.」
 func Report(r Reporting) error {
-	if r.DSN == "" {
+	if r.DSN == "" && r.Node == "" {
 		return nil
 	}
-	if err := sentry.Init(r.client()); err != nil {
-		return Wrap(err, "sentry did not start")
+	if r.DSN != "" {
+		if err := sentry.Init(r.client()); err != nil {
+			return Wrap(err, "sentry did not start")
+		}
+	}
+	made := newReporter(time.Now, r.PerDay, r.PerCaller, func(e *sentry.Event) { sentry.CaptureEvent(e) })
+	if r.Node != "" {
+		toNode, err := r.nodeSender()
+		if err != nil {
+			return err
+		}
+		made.toNode = toNode
 	}
 	reportingMu.Lock()
 	defer reportingMu.Unlock()
-	current = newReporter(time.Now, r.PerDay, r.PerCaller, func(e *sentry.Event) { sentry.CaptureEvent(e) })
+	current = made
 	return nil
+}
+
+// 「[Opus 5.5] nodeSender posts one event to the node as an envelope, the way Sentry's own」
+// 「[Opus 5.5] transport would, and says whether the node took it: a 2xx in time.」
+func (r Reporting) nodeSender() (func(*sentry.Event) bool, error) {
+	dsn, err := sentry.NewDsn(r.Node)
+	if err != nil {
+		return nil, Wrap(err, "the node's DSN is no DSN")
+	}
+	to := dsn.GetAPIURL().String()
+	auth := "Sentry sentry_version=7, sentry_client=sacred-error, sentry_key=" + dsn.GetPublicKey()
+	client := &http.Client{Transport: r.HTTP}
+	return func(event *sentry.Event) bool {
+		if event.Environment == "" {
+			event.Environment = r.Environment
+		}
+		if event.Release == "" {
+			event.Release = r.Release
+		}
+		if event.ServerName == "" {
+			event.ServerName = r.ServerName
+		}
+		if event.Timestamp.IsZero() {
+			event.Timestamp = time.Now().UTC()
+		}
+		said, err := json.Marshal(event)
+		if err != nil {
+			return false
+		}
+		var envelope bytes.Buffer
+		header, _ := json.Marshal(map[string]string{"dsn": r.Node, "sent_at": time.Now().UTC().Format(time.RFC3339Nano)})
+		item, _ := json.Marshal(map[string]any{"type": "event", "length": len(said)})
+		envelope.Write(header)
+		envelope.WriteByte('\n')
+		envelope.Write(item)
+		envelope.WriteByte('\n')
+		envelope.Write(said)
+		envelope.WriteByte('\n')
+		ctx, cancel := context.WithTimeout(context.Background(), nodeWaited)
+		defer cancel()
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, to, &envelope)
+		if err != nil {
+			return false
+		}
+		request.Header.Set("Content-Type", "application/x-sentry-envelope")
+		request.Header.Set("X-Sentry-Auth", auth)
+		answer, err := client.Do(request)
+		if err != nil {
+			return false
+		}
+		answer.Body.Close()
+		return answer.StatusCode >= 200 && answer.StatusCode < 300
+	}, nil
 }
 
 // 「[Opus 5.5] client is the Sentry options this package starts its client with.」
@@ -124,7 +209,8 @@ func onlyShown(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 }
 
 func newReporter(now func() time.Time, perDay, perCaller int, send func(*sentry.Event)) *reporter {
-	return &reporter{now: now, perDay: perDay, perCaller: perCaller, ids: map[string]bool{}, byCaller: map[callerKey]*caller{}, send: send}
+	return &reporter{now: now, perDay: perDay, perCaller: perCaller, ids: map[string]bool{}, byCaller: map[callerKey]*caller{}, send: send,
+		goes: func(f func()) { go f() }, handing: make(chan struct{}, nodeHandings)}
 }
 
 // 「[Opus 5.5] callerKey is the origin and the line of code that made the Error, as the two」
@@ -169,7 +255,35 @@ func (r *reporter) shown(shown Error, cause error) bool {
 		r.mu.Unlock()
 		return false
 	}
+	if seen.ID != "" && len(r.ids) < idsHeld {
+		r.ids[seen.ID] = true
+	}
+	r.mu.Unlock()
+
+	event := shownEvent(shown, cause)
+	if r.toNode == nil {
+		return r.toSentry(shown, event)
+	}
+	select {
+	case r.handing <- struct{}{}:
+	default:
+		return r.toSentry(shown, event)
+	}
+	r.goes(func() {
+		defer func() { <-r.handing }()
+		if !r.toNode(event) {
+			r.toSentry(shown, event)
+		}
+	})
+	return true
+}
+
+// 「[Opus 5.5] toSentry sends to Sentry within today's budget and the caller's ceiling, and」
+// 「[Opus 5.5] counts what they hold back. It says whether it sent.」
+func (r *reporter) toSentry(shown Error, event *sentry.Event) bool {
 	who := callerOfError(shown)
+	r.mu.Lock()
+	r.today()
 	c := r.byCaller[who]
 	if c == nil {
 		c = &caller{}
@@ -184,11 +298,17 @@ func (r *reporter) shown(shown Error, cause error) bool {
 	r.sent++
 	c.sent++
 	last := r.perCaller > 0 && c.sent == r.perCaller
-	if seen.ID != "" && len(r.ids) < idsHeld {
-		r.ids[seen.ID] = true
-	}
 	r.mu.Unlock()
+	if last {
+		event.Tags[ceilingTag] = "this caller reports no more today; what it fails after this is counted, not sent"
+	}
+	r.send(event)
+	return true
+}
 
+// 「[Opus 5.5] shownEvent is the Error as a person saw it, as one Sentry event.」
+func shownEvent(shown Error, cause error) *sentry.Event {
+	seen := shown.w
 	if cause == nil {
 		cause = New(seen.Title)
 	}
@@ -211,10 +331,7 @@ func (r *reporter) shown(shown Error, cause error) bool {
 		event.Tags["region"] = seen.Context.Region
 	}
 	event.Tags[shownTag] = "true"
-	event.Tags["caller"] = who.String()
-	if last {
-		event.Tags[ceilingTag] = "this caller reports no more today; what it fails after this is counted, not sent"
-	}
+	event.Tags["caller"] = callerOfError(shown).String()
 	if event.Contexts == nil {
 		event.Contexts = map[string]sentry.Context{}
 	}
@@ -228,8 +345,7 @@ func (r *reporter) shown(shown Error, cause error) bool {
 		"source":  shown.Source(),
 		"raw":     seen.Raw,
 	}
-	r.send(event)
-	return true
+	return event
 }
 
 func sentryLevel(s Severity) sentry.Level {
