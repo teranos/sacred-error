@@ -11,6 +11,8 @@
 //! 「[Fable 5.2] another layer's Error, because no layer writes a field at all.」
 
 #[cfg(feature = "report")]
+mod node;
+#[cfg(feature = "report")]
 pub mod report;
 
 use std::sync::atomic::{AtomicU64, Ordering};

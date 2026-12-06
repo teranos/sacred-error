@@ -13,6 +13,10 @@ use crate::{Error, Severity};
 /// 「[Opus 5.5] How a binary reports. An empty `dsn` reports nothing.」
 #[derive(Default)]
 pub struct Reporting {
+    /// "so what if that dsn is our own node, and it forwards?"
+    /// 「[Opus 5.5] The node that keeps every error. Errors go there first, and to `dsn` when the node does」
+    /// 「[Opus 5.5] not take them. With no `dsn`, the node alone.」
+    pub node: String,
     pub dsn: String,
     pub release: Option<String>,
     pub environment: Option<String>,
@@ -40,13 +44,17 @@ impl Reporter {
 /// 「[Opus 5.5] Starts the client, or says why a DSN is not one.」
 #[allow(clippy::missing_errors_doc)]
 pub fn report(r: Reporting) -> Result<Reporter, String> {
-    if r.dsn.trim().is_empty() {
+    let node = r.node.trim();
+    let sentry = r.dsn.trim();
+    if node.is_empty() && sentry.is_empty() {
         return Ok(Reporter(None));
     }
     if !(0.0..=1.0).contains(&r.traces) {
         return Err(format!("{} is no share of traces, 0 to 1", r.traces));
     }
-    let dsn: sentry::types::Dsn = r.dsn.trim().parse().map_err(|e| format!("not a DSN: {e}"))?;
+    let dsn: sentry::types::Dsn = if sentry.is_empty() { node } else { sentry }
+        .parse()
+        .map_err(|e| format!("not a DSN: {e}"))?;
     let mut options = sentry::ClientOptions::default();
     options.release = r.release.map(Into::into);
     options.environment = r.environment.map(Into::into);
@@ -54,6 +62,16 @@ pub fn report(r: Reporting) -> Result<Reporter, String> {
     options.attach_stacktrace = r.attach_stacktrace;
     options.send_default_pii = r.send_default_pii;
     options.transport = r.transport;
+    if !node.is_empty() && !sentry.is_empty() {
+        let node: sentry::types::Dsn = node
+            .parse()
+            .map_err(|e| format!("the node is not a DSN: {e}"))?;
+        let sentry: Arc<dyn sentry::TransportFactory> = options
+            .transport
+            .take()
+            .unwrap_or_else(|| Arc::new(sentry::transports::DefaultTransportFactory));
+        options.transport = Some(Arc::new(crate::node::NodeFirst { node, sentry }));
+    }
     // 「[Opus 5.5] Deprecated in name only: the tracing integration still reads it.」
     #[allow(deprecated)]
     {
@@ -82,10 +100,13 @@ pub fn shown(error: &Error) {
         ..Default::default()
     };
     event.tags.insert("error_id".into(), error.id().into());
-    event.tags.insert("surface".into(), error.context().surface.clone());
+    event
+        .tags
+        .insert("surface".into(), error.context().surface.clone());
     event.tags.insert("sacred.shown".into(), "true".into());
     // 「[Opus 5.5] What it is does not fail to be JSON; were it to, the reason is said in its place.」
-    let whole = serde_json::to_value(error).unwrap_or_else(|e| serde_json::Value::String(e.to_string()));
+    let whole =
+        serde_json::to_value(error).unwrap_or_else(|e| serde_json::Value::String(e.to_string()));
     event.extra.insert("sacred_error".into(), whole);
     sentry::capture_event(event);
 }
@@ -98,22 +119,35 @@ pub fn failed<E: std::error::Error + ?Sized>(what: &E) {
 /// 「[Opus 5.5] Sends what is waiting and closes. False: it did not all leave in time.」
 #[must_use]
 pub fn close(within: Duration) -> bool {
-    sentry::Hub::current().client().is_none_or(|client| client.close(Some(within)))
+    sentry::Hub::current()
+        .client()
+        .is_none_or(|client| client.close(Some(within)))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Reporting, failed, report, shown};
+    use super::{close, failed, report, shown, Reporting};
     use crate::{Origin, Severity, What};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// 「[Opus 5.5] One client is started at a time: report starts the process's own.」
+    static ONE: Mutex<()> = Mutex::new(());
 
     #[derive(Default)]
     struct Held(Mutex<Vec<String>>);
     impl sentry::Transport for Held {
         fn send_envelope(&self, envelope: sentry::Envelope) {
             let mut whole = Vec::new();
-            envelope.to_writer(&mut whole).expect("an envelope is written to memory");
-            self.0.lock().expect("held").push(String::from_utf8_lossy(&whole).into_owned());
+            envelope
+                .to_writer(&mut whole)
+                .expect("an envelope is written to memory");
+            self.0
+                .lock()
+                .expect("held")
+                .push(String::from_utf8_lossy(&whole).into_owned());
         }
     }
 
@@ -122,21 +156,150 @@ mod tests {
     #[test]
     fn no_dsn_starts_nothing_and_a_bad_one_is_said() {
         assert!(report(Reporting::default()).is_ok_and(|r| r.client().is_none()));
-        assert!(report(Reporting { dsn: "no dsn".into(), ..Reporting::default() }).is_err());
+        assert!(report(Reporting {
+            dsn: "no dsn".into(),
+            ..Reporting::default()
+        })
+        .is_err());
     }
 
     #[test]
     fn an_error_leaves_whole_and_so_does_a_failure_that_is_not_yet_one() {
+        let _one = ONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let held = Arc::new(Held::default());
         let dsn = ["https://key", "sentry.invalid/1"].join("\u{40}");
-        let open = report(Reporting { dsn, transport: Some(Arc::new(held.clone())), ..Reporting::default() }).expect("it starts");
-        let error = HERE.make(What::new(Severity::Error, "vault", "the notes were not read", "the node is gone"));
-        assert!(std::thread::scope(|on| on.spawn(|| open.client().is_some()).join().expect("joined")));
+        let open = report(Reporting {
+            dsn,
+            transport: Some(Arc::new(held.clone())),
+            ..Reporting::default()
+        })
+        .expect("it starts");
+        let error = HERE.make(What::new(
+            Severity::Error,
+            "vault",
+            "the notes were not read",
+            "the node is gone",
+        ));
+        assert!(std::thread::scope(|on| on
+            .spawn(|| open.client().is_some())
+            .join()
+            .expect("joined")));
         shown(&error);
         failed(&std::io::Error::other("it broke"));
         let all = held.0.lock().expect("held").join("\n");
-        for said in ["the notes were not read", "the node is gone", error.id(), "it broke"] {
+        for said in [
+            "the notes were not read",
+            "the node is gone",
+            error.id(),
+            "it broke",
+        ] {
             assert!(all.contains(said), "{said} did not leave: {all}");
+        }
+    }
+
+    /// 「[Opus 5.5] A node on this machine that answers each request with `status`, and keeps what it was sent.」
+    fn a_node(status: u16) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let at = listener.local_addr().expect("its address");
+        let took = Arc::new(Mutex::new(Vec::new()));
+        let keeps = took.clone();
+        std::thread::spawn(move || {
+            for asked in listener.incoming().flatten() {
+                let mut reader = BufReader::new(&asked);
+                let (mut head, mut length) = (String::new(), 0);
+                while reader.read_line(&mut head).is_ok_and(|n| n > 0)
+                    && !head.ends_with("\r\n\r\n")
+                {}
+                for line in head.lines() {
+                    if let Some(said) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = said.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; length];
+                if reader.read_exact(&mut body).is_ok() {
+                    keeps
+                        .lock()
+                        .expect("kept")
+                        .push(head + &String::from_utf8_lossy(&body));
+                }
+                let _ = (&asked).write_all(
+                    format!(
+                        "HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        (
+            ["http://laye", &format!("{at}/ix/sentry/1")].join("\u{40}"),
+            took,
+        )
+    }
+
+    // "no, im saying, it sits next to it, as a 2nd dsn, and we still send to sentry if we cant send to the node"
+    /// 「[Opus 5.5] An error goes to the node first; Sentry gets it when the node refuses it or is not there.」
+    #[test]
+    fn an_error_goes_to_the_node_first_and_to_sentry_when_the_node_cannot_take_it() {
+        let _one = ONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (status, down, to_sentry) in
+            [(200, false, false), (503, false, true), (200, true, true)]
+        {
+            let (node, took) = if down {
+                let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+                let at = listener.local_addr().expect("its address");
+                drop(listener);
+                (
+                    ["http://laye", &format!("{at}/ix/sentry/1")].join("\u{40}"),
+                    Arc::new(Mutex::new(Vec::new())),
+                )
+            } else {
+                a_node(status)
+            };
+            let held = Arc::new(Held::default());
+            let dsn = ["https://key", "sentry.invalid/1"].join("\u{40}");
+            let _open = report(Reporting {
+                node,
+                dsn,
+                transport: Some(Arc::new(held.clone())),
+                ..Reporting::default()
+            })
+            .expect("it starts");
+            shown(&HERE.make(What::new(
+                Severity::Error,
+                "front",
+                "no peer answered",
+                "etcd is gone",
+            )));
+            assert!(
+                close(Duration::from_secs(10)),
+                "what was reported did not leave in time"
+            );
+            let at_node = took.lock().expect("kept").join("\n");
+            if !down {
+                assert!(
+                    at_node.contains("/ix/sentry/api/1/envelope/"),
+                    "the node was not asked first: {at_node}"
+                );
+                assert!(
+                    at_node.contains("sentry_key=laye"),
+                    "the node was not told who sends: {at_node}"
+                );
+                assert!(
+                    at_node.contains("no peer answered"),
+                    "the node was not sent the error: {at_node}"
+                );
+            }
+            let at_sentry = held
+                .0
+                .lock()
+                .expect("held")
+                .join("\n")
+                .contains("no peer answered");
+            assert_eq!(at_sentry, to_sentry, "status {status}, down {down}");
         }
     }
 }
