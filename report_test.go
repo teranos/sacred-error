@@ -1,6 +1,10 @@
 package sacred
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,4 +120,56 @@ func TestTwoCallersAreTwoWhateverTheirNames(t *testing.T) {
 	assert.True(t, r.shown(made("vault worker", "notes.go:42"), nil))
 	assert.True(t, r.shown(made("vault", "worker notes.go:42"), nil), "another caller spent this one's ceiling")
 	assert.Equal(t, 2, sent)
+}
+
+// "so what if that dsn is our own node, and it forwards?"
+// "no, im saying, it sits next to it, as a 2nd dsn, and we still send to sentry if we cant send to the node"
+// 「[Opus 5.5] What a person was shown goes to the node first. Sentry gets it only when the」
+// 「[Opus 5.5] node refuses it or does not answer, and then within its budget.」
+func TestTheNodeFirstAndSentryOnlyWhenTheNodeCannot(t *testing.T) {
+	for _, node := range []struct {
+		named  string
+		answer int
+		down   bool
+		sentry int
+	}{
+		{named: "the node takes it", answer: http.StatusOK, sentry: 0},
+		{named: "the node refuses it", answer: http.StatusServiceUnavailable, sentry: 1},
+		{named: "the node is down", down: true, sentry: 1},
+	} {
+		t.Run(node.named, func(t *testing.T) {
+			var took []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				took = append(took, r.URL.Path+" "+r.Header.Get("X-Sentry-Auth")+" "+string(body))
+				w.WriteHeader(node.answer)
+			}))
+			nodeDSN := "http://ag@" + strings.TrimPrefix(server.URL, "http://") + "/ix/sentry/1"
+			if node.down {
+				server.Close()
+			} else {
+				t.Cleanup(server.Close)
+			}
+			transport := &sentry.MockTransport{}
+			require.NoError(t, Report(Reporting{Node: nodeDSN, DSN: "https://tim@example.com/1", Transport: transport, PerDay: 100}))
+			t.Cleanup(func() {
+				sentry.CurrentHub().BindClient(nil)
+				reportingMu.Lock()
+				current = nil
+				reportingMu.Unlock()
+			})
+			reportingMu.Lock()
+			current.goes = func(f func()) { f() }
+			reportingMu.Unlock()
+
+			assert.True(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "hooks"}, Title: "the hook did not register"}), nil))
+			if !node.down {
+				require.Len(t, took, 1, "the node was not asked first")
+				assert.Contains(t, took[0], "/ix/sentry/api/1/envelope/")
+				assert.Contains(t, took[0], "sentry_key=ag")
+				assert.Contains(t, took[0], "the hook did not register")
+			}
+			assert.Len(t, transport.Events(), node.sentry)
+		})
+	}
 }
