@@ -4,9 +4,15 @@
 
 import * as Sentry from "@sentry/browser"
 import type { SacredError, Severity } from "./error"
+import { nodeFirst } from "./node"
 
 /** 「[Opus 5.5] How a page reports. An empty dsn reports nothing.」 */
 export type Reporting = {
+  /**
+   * 「[Opus 5.5] The node that keeps every error. Its errors go there first, and to dsn when the node」
+   * 「[Opus 5.5] does not take them. With no dsn, the node alone.」
+   */
+  node?: string
   dsn: string
   release: string
   environment: string
@@ -18,7 +24,8 @@ export type Reporting = {
 
 /** 「[Opus 5.5] Starts the client. It says whether anything leaves.」 */
 export function report(r: Reporting): boolean {
-  const dsn = r.dsn.trim()
+  const node = r.node?.trim() ?? ""
+  const dsn = r.dsn.trim() || node
   if (!dsn) {
     // 「[Opus 5.5] A client started before is ended: an empty dsn reports nothing.」
     Sentry.getCurrentScope().setClient(undefined)
@@ -32,7 +39,11 @@ export function report(r: Reporting): boolean {
     sendDefaultPii: false,
     // 「[Opus 5.5] Deep enough that an Error leaves whole, its anchor with it.」
     normalizeDepth: 6,
-    ...(r.transport ? { transport: r.transport } : {}),
+    ...(node && dsn !== node
+      ? { transport: nodeFirst(r.transport ?? Sentry.makeFetchTransport, node) }
+      : r.transport
+        ? { transport: r.transport }
+        : {}),
     ...(sample
       ? {
           integrations: [Sentry.browserTracingIntegration({ enableLongAnimationFrame: true })],
