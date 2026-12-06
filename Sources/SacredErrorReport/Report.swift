@@ -14,9 +14,31 @@ public enum Report {
     private static let lock = NSLock()
     private static var waiting: [() -> Void] = []
 
+    // "so what if that dsn is our own node, and it forwards?"
+    // "no, im saying, it sits next to it, as a 2nd dsn, and we still send to sentry if we cant send to the node"
+    /// 「[Opus 5.5] Where the node takes Errors, as sender, and nil for none. Read and written under lock.」
+    static var nodeAt: URL? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return node
+        }
+        set {
+            lock.lock()
+            node = newValue
+            lock.unlock()
+        }
+    }
+    private static var node: URL?
+
     /// 「[Opus 5.5] Starts the client, once, on the main thread: one started on another thread starts later,」
     /// 「[Opus 5.5] and what is sent before then is lost. With no DSN nothing starts, and a later start may.」
-    public static func start(dsn: String?, release: String, tags said: [String: String] = [:]) {
+    /// 「[Opus 5.5] node is the node that keeps every Error: they go there first, and to the DSN when the node」
+    /// 「[Opus 5.5] does not take them. sender is who they are kept under there.」
+    public static func start(node: String? = nil, sender: String = "app", dsn: String?, release: String, tags said: [String: String] = [:]) {
+        if let node, let at = errorsAt(node, sender: sender) {
+            nodeAt = at
+        }
         guard let dsn, !dsn.isEmpty else { return }
         onMain {
             if started { return }
@@ -35,17 +57,62 @@ public enum Report {
         }
     }
 
-    /// 「[Opus 5.5] Sends an Error whole. Where the client is not started yet, begin starts it, on the main」
-    /// 「[Opus 5.5] thread, and the Error is sent after.」
+    /// 「[Opus 5.5] Sends an Error whole: to the node first where there is one, and to Sentry when the node」
+    /// 「[Opus 5.5] refuses it, is not reached, or does not answer in time.」
     public static func send(_ error: SacredError, begin: @escaping () -> Void) {
+        guard let at = nodeAt, let envelope = envelope(of: event(error)) else {
+            toSentry(error, begin)
+            return
+        }
+        var asked = URLRequest(url: at, timeoutInterval: 5)
+        asked.httpMethod = "POST"
+        asked.setValue("application/x-sentry-envelope", forHTTPHeaderField: "Content-Type")
+        asked.httpBody = envelope
+        posting.enter()
+        asking(asked) { took in
+            if !took { toSentry(error, begin) }
+            posting.leave()
+        }
+    }
+
+    /// 「[Opus 5.5] What is on its way to the node, so a flush waits for it too.」
+    private static let posting = DispatchGroup()
+
+    /// 「[Opus 5.5] Asks the node, and says whether it took what it was sent: a 2xx. A test answers in its place.」
+    static var asking: (URLRequest, @escaping (Bool) -> Void) -> Void = { asked, took in
+        URLSession.shared.dataTask(with: asked) { _, answer, _ in
+            took((answer as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false)
+        }.resume()
+    }
+
+    /// 「[Opus 5.5] Sends to Sentry as before. A test reads it in its place.」
+    static var toSentry: (SacredError, @escaping () -> Void) -> Void = { error, begin in
         if SentrySDK.isEnabled {
-            SentrySDK.capture(event: event(error))
+            SentrySDK.capture(event: Report.event(error))
         } else {
-            onMain {
+            Report.onMain {
                 begin()
-                SentrySDK.capture(event: event(error))
+                SentrySDK.capture(event: Report.event(error))
             }
         }
+    }
+
+    /// 「[Opus 5.5] Where a node takes Errors from this sender: QNTX's ix/sentry, as a DSN of the node names it.」
+    static func errorsAt(_ node: String, sender: String) -> URL? {
+        let base = node.hasSuffix("/") ? String(node.dropLast()) : node
+        guard base.hasPrefix("https://") || base.hasPrefix("http://") else { return nil }
+        var at = URLComponents(string: base + "/ix/sentry/api/1/envelope/")
+        at?.queryItems = [URLQueryItem(name: "sentry_key", value: sender), URLQueryItem(name: "sentry_version", value: "7")]
+        return at?.url
+    }
+
+    /// 「[Opus 5.5] One event as an envelope of one item, as Sentry's own transport writes it.」
+    static func envelope(of event: Event) -> Data? {
+        guard let said = try? JSONSerialization.data(withJSONObject: event.serialize()) else { return nil }
+        var envelope = Data("{}\n{\"type\":\"event\"}\n".utf8)
+        envelope.append(said)
+        envelope.append(Data("\n".utf8))
+        return envelope
     }
 
     /// 「[Opus 5.5] A step taken: an Error sent after it carries the steps that led to it. One taken before」
@@ -58,6 +125,7 @@ public enum Report {
 
     /// 「[Opus 5.5] Waits for what is waiting to leave, what waits for the main thread among it.」
     public static func flush(timeout: TimeInterval) {
+        _ = posting.wait(timeout: .now() + timeout)
         if Thread.isMainThread {
             drain()
         } else {
