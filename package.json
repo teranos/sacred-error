@@ -17,6 +17,7 @@
     "src/error.ts",
     "src/element.ts",
     "src/report.ts",
+    "src/node.ts",
     "src/cloudflare.ts",
     "src/colours.ts",
     "src/colours.css"
