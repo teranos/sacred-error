@@ -170,7 +170,9 @@ public enum Report {
                 }
             }.joined()
         }
-        let node = named("\(at.scheme ?? "")://\(at.host ?? "")\(at.port.map { ":\($0)" } ?? "")\(at.path)")
+        // 「[Opus 5.5] CodeRabbit on #26: URL.path decodes %2F, so /a%2Fb and /a/b were one file. The path as sent.」
+        let path = URLComponents(url: at, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? at.absoluteString
+        let node = named("\(at.scheme ?? "")://\(at.host ?? "")\(at.port.map { ":\($0)" } ?? "")\(path)")
         return support.appendingPathComponent("sacred-error", isDirectory: true)
             .appendingPathComponent("held-\(named(sender))-\(node).json")
     }

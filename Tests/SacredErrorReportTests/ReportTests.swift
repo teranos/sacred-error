@@ -401,7 +401,7 @@ final class ARestartIsWaitedOut: XCTestCase {
         let joined = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://c.example/a_b", sender: "island"))))
         let plain = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("http://c.example/a", sender: "island"))))
         XCTAssertEqual(
-            one.lastPathComponent, "held-island-https_3a_2f_2fa.example_3a8443_2fix_2fsentry_2fapi_2f1_2fenvelope.json")
+            one.lastPathComponent, "held-island-https_3a_2f_2fa.example_3a8443_2fix_2fsentry_2fapi_2f1_2fenvelope_2f.json")
         XCTAssertNotEqual(one, other)
         XCTAssertNotEqual(atA, atB, "two nodes on one host share a file")
         XCTAssertNotEqual(nested, joined, "/a/b and /a_b share a file")
@@ -409,7 +409,17 @@ final class ARestartIsWaitedOut: XCTestCase {
         // 「[Opus 5.5] CodeRabbit on #26: on a disk that does not tell case apart, /a and /A were one file.」
         let upper = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://c.example/A", sender: "island"))))
         XCTAssertNotEqual(atA.lastPathComponent.lowercased(), upper.lastPathComponent.lowercased(), "/a and /A share a file")
-        for name in [one, other, atA, atB, nested, joined, plain, upper].map(\.lastPathComponent) {
+        let disk = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: disk, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: disk) }
+        try Data().write(to: disk.appendingPathComponent(atA.lastPathComponent))
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: disk.appendingPathComponent(upper.lastPathComponent).path),
+            "/a and /A are one file on this disk")
+        // 「[Opus 5.5] CodeRabbit on #26: URL.path decodes %2F, so /a%2Fb and /a/b were one file.」
+        let slashed = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://c.example/a%2Fb", sender: "island"))))
+        XCTAssertNotEqual(slashed, nested, "/a%2Fb and /a/b share a file")
+        for name in [one, other, atA, atB, nested, joined, plain, upper, slashed].map(\.lastPathComponent) {
             XCTAssertEqual(name, name.lowercased())
         }
     }
