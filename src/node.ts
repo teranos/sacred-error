@@ -139,10 +139,24 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
       },
       // 「[Opus 5.5] A flush comes before the page or process may end: the node is asked once more for what is」
       // 「[Opus 5.5] held, first sends still asking included, and Sentry gets now what it does not take.」
+      // 「[Opus 5.5] All within timeout: a node that does not answer does not hold the flush past it. What is」
+      // 「[Opus 5.5] still being handed over then goes on, unwaited, and the flush says it did not all leave.」
       flush: async (timeout?: number) => {
-        await Promise.allSettled([...sending])
-        for (const one of held.splice(0)) if (!(await taken(one.envelope))) await toSentry(one.envelope)
-        return (await Promise.all([toNode.flush(timeout), sentry.flush(timeout)])).every(Boolean)
+        const started = Date.now()
+        const handing = (async () => {
+          await Promise.allSettled([...sending])
+          for (const one of held.splice(0)) if (!(await taken(one.envelope))) await toSentry(one.envelope)
+          return true
+        })()
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const handed =
+          timeout === undefined
+            ? await handing
+            : await Promise.race([handing, new Promise<boolean>((r) => (timer = setTimeout(() => r(false), timeout)))])
+        clearTimeout(timer)
+        // 「[Opus 5.5] At least 1: Sentry reads a flush timeout of 0 as none.」
+        const left = timeout === undefined ? undefined : Math.max(1, timeout - (Date.now() - started))
+        return handed && (await Promise.all([toNode.flush(left), sentry.flush(left)])).every(Boolean)
       },
     }
   }

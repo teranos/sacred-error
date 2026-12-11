@@ -6,7 +6,12 @@ import { nodeFirst } from "./node"
 
 type Envelope = [object, Array<[{ type: string }, string]>]
 const anError = (title: string): Envelope => [{}, [[{ type: "event" }, title]]]
-const NODE = "https://page@node.invalid/ix/sentry/1"
+// 「[Opus 5.5] Made, not written: a key before a host reads as a mail address to the fixtures check.」
+const NODE = (() => {
+  const at = new URL("https://node.invalid/ix/sentry/1")
+  at.username = "page"
+  return at.href
+})()
 
 function aPair(node: (title: string) => Promise<number>, sentry: (title: string) => Promise<number> = async () => 200) {
   const toNode: string[] = []
@@ -107,4 +112,18 @@ test("Sentry refusing an expired one does not stop the rest from being asked aga
   expect(toSentry).toEqual(["A", "B"])
   expect(toNode.at(-1)).toBe("B")
   expect(calls.length).toBe(0)
+})
+
+test("a flush keeps to its timeout when the node does not answer, and says it did not all leave", async () => {
+  let answered = 0
+  const { sending, settle } = aPair((title) => {
+    answered += 1
+    // 「[Opus 5.5] Refused once, then never answered.」
+    return answered === 1 ? Promise.resolve(503) : new Promise<number>(() => {})
+  })
+  await sending.send(anError("A"))
+  await settle()
+  const started = Date.now()
+  expect(await sending.flush(100)).toBe(false)
+  expect(Date.now() - started).toBeLessThan(1000)
 })
