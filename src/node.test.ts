@@ -138,6 +138,23 @@ test("a send to Sentry that never settles does not stop the rest from being aske
   expect(calls.length).toBe(0)
 })
 
+// 「[Opus 5.5] CodeRabbit on QNTX-Web #164: "With 31 Errors queued together and a node that accepts requests but never answers, the last Sentry fallback arrives about 10 minutes after queueing instead of the intended 5."」
+test("what is past its hold is asked together once the oldest is refused, not one answer deadline after another", async () => {
+  const { sending, toSentry, calls, step } = aPair(() => new Promise<number>(() => {}), undefined, 50)
+  for (let i = 0; i < 20; i++) void sending.send(anError(`E${i}`))
+  await new Promise((r) => setTimeout(r, 100))
+  let first = 0
+  const until = Date.now() + 4000
+  while (toSentry.length < 20 && Date.now() < until) {
+    if (calls.length > 0) await step()
+    else await new Promise((r) => setTimeout(r, 5))
+    if (toSentry.length > 0 && first === 0) first = Date.now()
+  }
+  expect(toSentry.length).toBe(20)
+  // 「[Opus 5.5] One after another, 19 more answer deadlines of 50 ms each: 950 ms.」
+  expect(Date.now() - first).toBeLessThan(400)
+})
+
 test("a flush keeps to its timeout when the node does not answer, and says it did not all leave", async () => {
   let answered = 0
   const { sending, settle } = aPair((title) => {
