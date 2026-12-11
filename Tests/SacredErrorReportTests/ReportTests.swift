@@ -93,15 +93,19 @@ final class AnErrorGoesToTheNodeFirst: XCTestCase {
 final class ARestartIsWaitedOut: XCTestCase {
     private var saved: (
         asking: (URLRequest, @escaping (Bool) -> Void) -> Void, toSentry: (SacredError, @escaping () -> Void) -> Void,
-        holding: Report.Holding, now: () -> Date, later: (TimeInterval, @escaping () -> Void) -> Void
+        holding: Report.Holding, now: () -> Date, later: (TimeInterval, @escaping () -> Void) -> Void,
+        keepingIn: (String) -> URL?
     )!
+    private var file: URL?
     private var clock = Date(timeIntervalSince1970: 0)
     private var laters: [() -> Void] = []
     private var asked: [URLRequest] = []
     private var sentried: [String] = []
 
     override func setUp() {
-        saved = (Report.asking, Report.toSentry, Report.holding, Report.now, Report.later)
+        saved = (Report.asking, Report.toSentry, Report.holding, Report.now, Report.later, Report.keepingIn)
+        Report.ended()
+        Report.keepingIn = { [unowned self] _ in self.file }
         Report.holding = .restart
         Report.now = { [unowned self] in self.clock }
         Report.later = { [unowned self] after, call in
@@ -115,8 +119,10 @@ final class ARestartIsWaitedOut: XCTestCase {
     }
 
     override func tearDown() {
-        (Report.asking, Report.toSentry, Report.holding, Report.now, Report.later) = saved
+        (Report.asking, Report.toSentry, Report.holding, Report.now, Report.later, Report.keepingIn) = saved
         Report.nodeAt = nil
+        Report.ended()
+        if let file { try? FileManager.default.removeItem(at: file) }
     }
 
     /// 「[Opus 5.5] A node that takes nothing until it has been gone for downFor.」
@@ -224,6 +230,53 @@ final class ARestartIsWaitedOut: XCTestCase {
         wait(for: [answered], timeout: 5)
         XCTAssertEqual(sentried, [], "what the node took was sent to Sentry")
         waitOut()
+    }
+
+    // "sacred-error should be the main owner of what we see as an error, the way an end user would experience it."
+    /// 「[Opus 5.5] A file of the test's own, and the client started again so it is taken up.」
+    private func keptInAFile() {
+        file = FileManager.default.temporaryDirectory.appendingPathComponent("held-\(UUID().uuidString).json")
+        Report.ended()
+        Report.start(node: "https://laye.ground.institute", sender: "island", dsn: nil, release: "island@1")
+    }
+
+    /// 「[Opus 5.5] The process ends and a later one starts: nothing in memory, no timer of the first left.」
+    private func aLaterProcess(after: TimeInterval) {
+        Report.ended()
+        laters = []
+        clock = clock.addingTimeInterval(after)
+        Report.start(node: "https://laye.ground.institute", sender: "island", dsn: nil, release: "island@1")
+    }
+
+    func testAFlushWithAFileOffersTheNodeOnceMoreAndKeepsWhatItRefusesAndSentryGetsNothing() throws {
+        keptInAFile()
+        aNode(downFor: 360)
+        Report.send(aFailure()) {}
+        Report.flush(timeout: 1)
+        XCTAssertEqual(asked.count, 2, "the node was not offered it once more")
+        XCTAssertEqual(sentried, [], "a flush sent it to Sentry early")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(file).path), "it was not kept")
+    }
+
+    func testALaterProcessTakesUpWhatWasKeptAndANodeBackByThenTakesIt() {
+        keptInAFile()
+        aNode(downFor: 60)
+        Report.send(aFailure()) {}
+        aLaterProcess(after: 60)
+        waitOut()
+        XCTAssertEqual(sentried, [])
+        XCTAssertEqual(asked.count, 2, "the later process did not ask the node for it")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file?.path ?? ""), "what the node took is still kept")
+    }
+
+    func testALaterProcessAndANodeStillGoneSendSentryItOnceFiveMinutesAfterItHappened() {
+        keptInAFile()
+        aNode(downFor: 3600)
+        Report.send(aFailure()) {}
+        aLaterProcess(after: 120)
+        waitOut()
+        XCTAssertEqual(sentried, ["the node did not answer"])
+        XCTAssertEqual(clock.timeIntervalSince1970, 300, "not sent at 5 minutes from when it happened")
     }
 
     func testAFlushAsksTheNodeOnceMoreAndSentryGetsWhatItRefuses() {

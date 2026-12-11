@@ -38,6 +38,7 @@ public enum Report {
     public static func start(node: String? = nil, sender: String = "app", dsn: String?, release: String, tags said: [String: String] = [:]) {
         if let node, let at = errorsAt(node, sender: sender) {
             nodeAt = at
+            load(keepingIn(sender))
         }
         guard let dsn, !dsn.isEmpty else { return }
         onMain {
@@ -73,15 +74,13 @@ public enum Report {
             toSentry(error, begin)
             return
         }
-        var asked = URLRequest(url: at, timeoutInterval: 5)
-        asked.httpMethod = "POST"
-        asked.setValue("application/x-sentry-envelope", forHTTPHeaderField: "Content-Type")
-        asked.httpBody = envelope
+        let asked = request(at, envelope)
         let waiting = Held(asked: asked, error: error, begin: begin, since: now())
         lock.lock()
         if !held.isEmpty {
             // 「[Opus 5.5] The node did not take the last one: this waits behind it, oldest first.」
             held.append(waiting)
+            keep()
             lock.unlock()
             return
         }
@@ -114,19 +113,106 @@ public enum Report {
         DispatchQueue.global().asyncAfter(deadline: .now() + after, execute: call)
     }
 
+    /// 「[Opus 5.5] What the node is asked: one envelope, posted to where it takes them.」
+    private static func request(_ at: URL, _ envelope: Data) -> URLRequest {
+        var asked = URLRequest(url: at, timeoutInterval: 5)
+        asked.httpMethod = "POST"
+        asked.setValue("application/x-sentry-envelope", forHTTPHeaderField: "Content-Type")
+        asked.httpBody = envelope
+        return asked
+    }
+
     private struct Held {
         /// 「[Opus 5.5] This one, held: two Errors may carry the same id.」
-        let one = UUID()
+        var one = UUID()
         let asked: URLRequest
         let error: SacredError
         let begin: () -> Void
         let since: Date
+    }
+
+    // "sacred-error should be the main owner of what we see as an error, the way an end user would experience it."
+    // 「[Opus 5.5] What the node refused is kept in a file of the process's own container, with when it happened, so」
+    // 「[Opus 5.5] a process the system suspends or ends does not end it: the next process of the app goes on with」
+    // 「[Opus 5.5] it. With a file, a flush offers the node what is held once more and keeps the rest; Sentry gets an」
+    // 「[Opus 5.5] Error only once it has waited hold. With none, a flush sends Sentry what the node refuses.」
+    private struct Kept: Codable {
+        let one: UUID
+        let error: SacredError
+        let envelope: Data
+        let since: Date
+    }
+    /// 「[Opus 5.5] The file what sender holds is kept in, or nil for none. A test names its own.」
+    static var keepingIn: (String) -> URL? = { sender in
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        return support.appendingPathComponent("sacred-error", isDirectory: true)
+            .appendingPathComponent("held-\(sender).json")
+    }
+    /// 「[Opus 5.5] Where what is held is kept now. Under lock.」
+    private(set) static var keeping: URL?
+
+    /// 「[Opus 5.5] What a process that ends leaves behind: nothing in memory, the file as it was. A test's.」
+    static func ended() {
+        lock.lock()
+        held = []
+        retrying = false
+        askingNow = nil
+        offering = 0
+        keeping = nil
+        lock.unlock()
+    }
+
+    /// 「[Opus 5.5] Writes what is held. Under lock.」
+    private static func keep() {
+        guard let keeping else { return }
+        let kept = held.compactMap { one in
+            one.asked.httpBody.map { Kept(one: one.one, error: one.error, envelope: $0, since: one.since) }
+        }
+        do {
+            if kept.isEmpty {
+                try? FileManager.default.removeItem(at: keeping)
+            } else {
+                try FileManager.default.createDirectory(
+                    at: keeping.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONEncoder().encode(kept).write(to: keeping, options: .atomic)
+            }
+        } catch {
+            // 「[Opus 5.5] A file that cannot be written: what is held stays held in the process, as before.」
+        }
+    }
+
+    /// 「[Opus 5.5] Takes up what an earlier process kept, from when it happened, and asks the node for it.」
+    private static func load(_ file: URL?) {
+        lock.lock()
+        if file == keeping {
+            lock.unlock()
+            return
+        }
+        keeping = file
+        let said = file.flatMap { try? Data(contentsOf: $0) }
+        let kept = said.flatMap { try? JSONDecoder().decode([Kept].self, from: $0) } ?? []
+        let known = Set(held.map(\.one))
+        if let at = node {
+            for one in kept where !known.contains(one.one) {
+                held.append(Held(one: one.one, asked: request(at, one.envelope), error: one.error, begin: {}, since: one.since))
+            }
+        }
+        held.sort { $0.since < $1.since }
+        keep()
+        let ask = !held.isEmpty && !retrying
+        if ask { retrying = true }
+        lock.unlock()
+        if ask { later(holding.retry, askAgain) }
     }
     /// 「[Opus 5.5] What the node refused, oldest first, and whether it is to be asked again. Under lock.」
     private static var held: [Held] = []
     private static var retrying = false
     /// 「[Opus 5.5] The held one a retry is asking the node now. A flush leaves it to that ask. Under lock.」
     private static var askingNow: UUID?
+    /// 「[Opus 5.5] Asks a flush has made and not yet had answered: a retry waits for them. Under lock.」
+    private static var offering = 0
 
     private static func refused(_ waiting: Held) {
         if holding.hold <= 0 {
@@ -135,6 +221,7 @@ public enum Report {
         }
         lock.lock()
         held.append(waiting)
+        keep()
         let ask = !retrying
         retrying = true
         lock.unlock()
@@ -150,6 +237,12 @@ public enum Report {
             lock.unlock()
             return
         }
+        if offering > 0 {
+            // 「[Opus 5.5] A flush is asking the node for what is held: this asks after retry, not beside it.」
+            lock.unlock()
+            later(holding.retry, askAgain)
+            return
+        }
         // 「[Opus 5.5] In posting, as a first send is, and marked under the same lock a flush takes what is held」
         // 「[Opus 5.5] under: a flush waits for this ask, and one that cannot wait longer does not take this one.」
         // 「[Opus 5.5] So what this ask gets taken is not asked again by the flush, nor sent to Sentry.」
@@ -162,6 +255,7 @@ public enum Report {
             askingNow = nil
             if took {
                 held.removeAll { $0.one == first.one }
+                keep()
                 lock.unlock()
                 askAgain()
                 return
@@ -169,6 +263,7 @@ public enum Report {
             let due = now().addingTimeInterval(-holding.hold)
             let gone = held.filter { $0.since <= due }
             held.removeAll { $0.since <= due }
+            keep()
             let more = !held.isEmpty
             retrying = more
             lock.unlock()
@@ -225,9 +320,9 @@ public enum Report {
         SentrySDK.addBreadcrumb(crumb)
     }
 
-    /// 「[Opus 5.5] Waits for what is waiting to leave, what waits for the main thread among it. What the node」
-    /// 「[Opus 5.5] refused is not held past this: the process may not come back. The node is asked once more,」
-    /// 「[Opus 5.5] and Sentry gets what it still does not take.」
+    /// 「[Opus 5.5] Waits for what is waiting to leave, what waits for the main thread among it. The node is asked」
+    /// 「[Opus 5.5] once more for what it refused. With a file, what it still does not take stays held and kept, for」
+    /// 「[Opus 5.5] this process or the next; with none, the process may not come back, and Sentry gets it now.」
     public static func flush(timeout: TimeInterval) {
         let until = DispatchTime.now() + timeout
         // 「[Opus 5.5] First sends still asking the node are waited for: what it refuses of them is held, and」
@@ -235,13 +330,25 @@ public enum Report {
         _ = posting.wait(timeout: until)
         lock.lock()
         let waited = held.filter { $0.one != askingNow }
-        held.removeAll { $0.one != askingNow }
+        let kept = keeping != nil
+        if kept { offering += waited.count } else { held.removeAll { $0.one != askingNow } }
         lock.unlock()
         for waiting in waited {
             posting.enter()
             asking(waiting.asked) { took in
-                if !took { toSentry(waiting.error, waiting.begin) }
-                posting.leave()
+                defer { posting.leave() }
+                guard kept else {
+                    if !took { toSentry(waiting.error, waiting.begin) }
+                    return
+                }
+                // 「[Opus 5.5] Kept: what the node takes leaves what is held, and what it refuses stays.」
+                lock.lock()
+                offering -= 1
+                if took {
+                    held.removeAll { $0.one == waiting.one }
+                    keep()
+                }
+                lock.unlock()
             }
         }
         _ = posting.wait(timeout: until)
