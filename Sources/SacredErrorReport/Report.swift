@@ -115,6 +115,8 @@ public enum Report {
     }
 
     private struct Held {
+        /// 「[Opus 5.5] This one, held: two Errors may carry the same id.」
+        let one = UUID()
         let asked: URLRequest
         let error: SacredError
         let begin: () -> Void
@@ -150,7 +152,7 @@ public enum Report {
         asking(first.asked) { took in
             lock.lock()
             if took {
-                held.removeAll { $0.error.id == first.error.id }
+                held.removeAll { $0.one == first.one }
                 lock.unlock()
                 askAgain()
                 return
