@@ -187,3 +187,29 @@ test("a flush after one that ran out of time waits for what that one is still ha
   expect(await again).toBe(true)
   expect(toSentry).toEqual(["A", "B"])
 })
+
+// 「[Opus 5.5] CodeRabbit on #26: "There is still a race if a retry starts while `flush()` waits for a first send."」
+test("a round of asking again begun while a flush waits for a first send is waited for too", async () => {
+  const answers: Array<(status: number) => void> = []
+  const { sending, toNode, toSentry, calls, settle } = aPair(() => new Promise((r) => answers.push(r)))
+  void sending.send(anError("A"))
+  void sending.send(anError("B"))
+  await settle()
+  answers[0]?.(503)
+  await settle()
+  const flushed = sending.flush()
+  await settle()
+  calls.shift()?.()
+  await settle()
+  answers[1]?.(503)
+  await settle()
+  answers[2]?.(200)
+  await settle()
+  answers[3]?.(503)
+  await settle()
+  answers[4]?.(503)
+  expect(await flushed).toBe(true)
+  // 「[Opus 5.5] The round, once the node took A, asks B; the flush, once the round is done, asks B once more.」
+  expect(toNode).toEqual(["A", "B", "A", "B", "B"])
+  expect(toSentry).toEqual(["B"])
+})

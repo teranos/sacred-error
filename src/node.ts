@@ -182,6 +182,9 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
         const before = [...sending, round, ...handoffs]
         const handing = (async () => {
           await Promise.allSettled(before)
+          // 「[Opus 5.5] A round begun while this waited is waited for too. Nothing runs between this and the」
+          // 「[Opus 5.5] splice below, so no round is asking what the flush takes.」
+          while (asking) await round.catch(() => {})
           for (const one of held.splice(0)) {
             if (tookLate.has(one.envelope as object)) continue
             if (!(await taken(one.envelope))) await toSentry(one.envelope)

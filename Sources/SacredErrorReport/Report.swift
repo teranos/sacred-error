@@ -125,6 +125,8 @@ public enum Report {
     /// 「[Opus 5.5] What the node refused, oldest first, and whether it is to be asked again. Under lock.」
     private static var held: [Held] = []
     private static var retrying = false
+    /// 「[Opus 5.5] The held one a retry is asking the node now. A flush leaves it to that ask. Under lock.」
+    private static var askingNow: UUID?
 
     private static func refused(_ waiting: Held) {
         if holding.hold <= 0 {
@@ -148,13 +150,16 @@ public enum Report {
             lock.unlock()
             return
         }
-        lock.unlock()
-        // 「[Opus 5.5] In posting, as a first send is: a flush waits for this ask, so what it gets taken is not」
-        // 「[Opus 5.5] asked again by the flush, nor sent to Sentry when that ask is refused.」
+        // 「[Opus 5.5] In posting, as a first send is, and marked under the same lock a flush takes what is held」
+        // 「[Opus 5.5] under: a flush waits for this ask, and one that cannot wait longer does not take this one.」
+        // 「[Opus 5.5] So what this ask gets taken is not asked again by the flush, nor sent to Sentry.」
         posting.enter()
+        askingNow = first.one
+        lock.unlock()
         asking(first.asked) { took in
             defer { posting.leave() }
             lock.lock()
+            askingNow = nil
             if took {
                 held.removeAll { $0.one == first.one }
                 lock.unlock()
@@ -229,8 +234,8 @@ public enum Report {
         // 「[Opus 5.5] so taken below.」
         _ = posting.wait(timeout: until)
         lock.lock()
-        let waited = held
-        held = []
+        let waited = held.filter { $0.one != askingNow }
+        held.removeAll { $0.one != askingNow }
         lock.unlock()
         for waiting in waited {
             posting.enter()

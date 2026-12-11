@@ -202,6 +202,30 @@ final class ARestartIsWaitedOut: XCTestCase {
         waitOut()
     }
 
+    // 「[Opus 5.5] CodeRabbit on #26: "If the wait at Line 230 times out, flush still takes the held error and asks」
+    // 「[Opus 5.5] again while the retry is pending."」
+    func testAFlushThatRunsOutOfTimeLeavesWhatARetryIsAskingToThatRetry() {
+        let answered = expectation(description: "the retry was answered")
+        Report.asking = { [unowned self] request, answer in
+            self.asked.append(request)
+            if self.asked.count == 2 {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+                    answer(true)
+                    answered.fulfill()
+                }
+            } else {
+                answer(false)
+            }
+        }
+        Report.send(aFailure()) {}
+        laters.removeFirst()()
+        Report.flush(timeout: 0.1)
+        XCTAssertEqual(asked.count, 2, "what the retry was asking was asked again")
+        wait(for: [answered], timeout: 5)
+        XCTAssertEqual(sentried, [], "what the node took was sent to Sentry")
+        waitOut()
+    }
+
     func testAFlushAsksTheNodeOnceMoreAndSentryGetsWhatItRefuses() {
         aNode(downFor: 360)
         Report.send(aFailure()) {}
