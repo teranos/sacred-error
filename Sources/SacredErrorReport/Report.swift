@@ -408,7 +408,9 @@ public enum Report {
                 lock.lock()
                 offered.remove(waiting.one)
                 if !took { keep() }
-                let lost = !took && unkept.contains(waiting.one)
+                // 「[Opus 5.5] One taken up from an earlier process, with nothing that could start Sentry, stays held:」
+                // 「[Opus 5.5] sent now it would be lost, held it may yet be taken.」
+                let lost = !took && unkept.contains(waiting.one) && (!waiting.restored || canSend())
                 if took || lost {
                     held.removeAll { $0.one == waiting.one }
                     keep()

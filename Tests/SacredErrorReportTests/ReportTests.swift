@@ -348,6 +348,29 @@ final class ARestartIsWaitedOut: XCTestCase {
         XCTAssertEqual(sentried, ["the node did not answer"])
     }
 
+    // 「[Opus 5.5] CodeRabbit on #26: a flush whose file could not be written sent what was taken up to a Sentry」
+    // 「[Opus 5.5] nothing could start. It stays held.」
+    func testAFlushWhoseFileCannotBeWrittenHoldsWhatWasTakenUpWhileNothingCouldStartSentry() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("held-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        file = dir.appendingPathComponent("held.json")
+        Report.ended()
+        Report.start(node: "https://laye.ground.institute", sender: "island", dsn: nil, release: "island@1")
+        aNode(downFor: 3600)
+        Report.send(aFailure()) {}
+        aLaterProcess(after: 120)
+        Report.canSend = { false }
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        Report.flush(timeout: 1)
+        XCTAssertEqual(asked.count, 2, "the node was not offered it once more")
+        XCTAssertEqual(sentried, [], "sent to a Sentry nothing could start")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(file).path), "the file it was in is gone")
+    }
+
     // 「[Opus 5.5] CodeRabbit on QNTX-Web #164: "When the refused error and a later error expire in the same round,」
     // 「[Opus 5.5] the later error goes to Sentry by age alone." Each is offered the node before Sentry gets it.」
     func testOneThatWaitedBehindARefusedOneIsAskedBeforeSentryGetsIt() {
