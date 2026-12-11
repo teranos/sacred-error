@@ -48,9 +48,19 @@ struct State {
     refused: Option<Instant>,
     /// 「[Opus 5.5] One is being handed over now.」
     asking: bool,
-    /// 「[Opus 5.5] A flush asked for: what is held goes to Sentry.」
+    /// 「[Opus 5.5] A flush asked for: the node is asked once more, and what it does not take goes to Sentry.」
     release: bool,
-    closed: bool,
+    life: Life,
+}
+
+/// 「[Opus 5.5] Whether more is taken, and whether the thread that asks the node is still there to wait for.」
+#[derive(Default, PartialEq, Eq)]
+enum Life {
+    #[default]
+    Open,
+    Closed,
+    /// 「[Opus 5.5] The thread that asks the node has ended: nothing waits for it.」
+    Ended,
 }
 
 type Shared = Arc<(Mutex<State>, Condvar)>;
@@ -93,15 +103,19 @@ impl ToNode {
                     })
             };
             asks(&state, &taken, to_sentry.as_ref(), holding);
+            lock(&state).life = Life::Ended;
+            state.1.notify_all();
         });
         ToNode { shared, sentry }
     }
 
-    /// 「[Opus 5.5] Waits until nothing is held or being handed over, or the timeout. True: nothing is.」
+    /// 「[Opus 5.5] Waits until nothing is held or being handed over and the flush is done, or the timeout.」
+    /// 「[Opus 5.5] True: nothing is. A flush left undone would send the next error to Sentry unheld.」
     fn settled(&self, timeout: Duration) -> bool {
         let until = Instant::now() + timeout;
         let mut state = lock(&self.shared);
-        while !state.held.is_empty() || state.asking {
+        while state.life != Life::Ended && (!state.held.is_empty() || state.asking || state.release)
+        {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return false;
@@ -120,7 +134,11 @@ impl ToNode {
         {
             let mut state = lock(&self.shared);
             state.release = true;
-            state.closed |= close;
+            if close && state.life == Life::Open {
+                state.life = Life::Closed;
+            }
+            // 「[Opus 5.5] Asked once more, even of a node that refused: it may be back before its retry.」
+            state.refused = None;
         }
         self.shared.1.notify_all();
         self.settled(timeout)
@@ -137,8 +155,8 @@ fn asks(
 ) {
     let mut state = lock(shared);
     loop {
-        // 「[Opus 5.5] A flush still asks the node first: only while it is not taking them is what is held」
-        // 「[Opus 5.5] sent to Sentry at once.」
+        // 「[Opus 5.5] A flush asks the node first: once it does not take one, what is held is sent to Sentry」
+        // 「[Opus 5.5] at once.」
         if state.release && (state.refused.is_some() || state.held.is_empty()) {
             while let Some(held) = state.held.pop_front() {
                 sentry.send_envelope(held.envelope);
@@ -146,13 +164,15 @@ fn asks(
             state.release = false;
             shared.1.notify_all();
         }
-        if state.closed && state.held.is_empty() {
+        if state.life != Life::Open && state.held.is_empty() {
             return;
         }
-        while state
-            .held
-            .front()
-            .is_some_and(|held| held.since.elapsed() >= holding.hold)
+        // 「[Opus 5.5] Only what the node refused waits out the hold: one not yet asked is asked first.」
+        while state.refused.is_some()
+            && state
+                .held
+                .front()
+                .is_some_and(|held| held.since.elapsed() >= holding.hold)
         {
             if let Some(held) = state.held.pop_front() {
                 sentry.send_envelope(held.envelope);
@@ -206,7 +226,7 @@ impl Transport for ToNode {
             return;
         }
         let mut state = lock(&self.shared);
-        if state.held.len() >= WAITING || state.closed {
+        if state.held.len() >= WAITING || state.life != Life::Open {
             drop(state);
             self.sentry.send_envelope(envelope);
             return;
@@ -219,7 +239,7 @@ impl Transport for ToNode {
         self.shared.1.notify_all();
     }
 
-    // 「[Opus 5.5] A flush comes before the process may end: what is held goes to Sentry now.」
+    // 「[Opus 5.5] A flush comes before the process may end: the node is asked once more, and Sentry gets what it does not take.」
     fn flush(&self, timeout: Duration) -> bool {
         let started = Instant::now();
         let settled = self.released(timeout, false);

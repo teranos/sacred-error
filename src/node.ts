@@ -64,6 +64,8 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
     const sentry = make(options)
     const toNode = make({ ...options, url })
     const held: Array<{ envelope: E; since: number }> = []
+    /** 「[Opus 5.5] First sends still asking the node: a flush waits for them, as their refusals are held.」 */
+    const sending = new Set<Promise<unknown>>()
     let asking = false
     let waiting = false
 
@@ -77,40 +79,69 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
       }
     }
 
+    /** 「[Opus 5.5] Takes off held the one that was asked, wherever a flush has left it, and says if it was there.」 */
+    const takeOff = (one: { envelope: E; since: number }): boolean => {
+      const at = held.indexOf(one)
+      if (at < 0) return false
+      held.splice(at, 1)
+      return true
+    }
+
+    // 「[Opus 5.5] Sentry not taking one does not stop what is held from being asked again. That one is lost, as」
+    // 「[Opus 5.5] any send Sentry refuses is.」
+    const toSentry = async (envelope: E): Promise<void> => {
+      try {
+        await sentry.send(envelope)
+      } catch {}
+    }
+
+    const askLater = () => {
+      if (held.length === 0 || waiting || asking) return
+      waiting = true
+      later(holding.retry, () => void askAgain())
+    }
+
     const askAgain = async () => {
       waiting = false
       if (asking) return
       asking = true
       try {
         // 「[Opus 5.5] Oldest first; the first the node does not take ends this round.」
-        while (held.length > 0 && (await taken(held[0]!.envelope))) held.shift()
+        for (let first = held[0]; first !== undefined; first = held[0]) {
+          if (!(await taken(first.envelope))) break
+          takeOff(first)
+        }
         const late = now() - holding.hold
-        while (held.length > 0 && held[0]!.since <= late) await sentry.send(held.shift()!.envelope)
+        for (const one of held.filter((one) => one.since <= late)) if (takeOff(one)) await toSentry(one.envelope)
       } finally {
         asking = false
-      }
-      if (held.length > 0 && !waiting) {
-        waiting = true
-        later(holding.retry, () => void askAgain())
+        askLater()
       }
     }
 
     return {
       ...sentry,
-      send: async (envelope: E) => {
+      send: (envelope: E) => {
         if (!carriesAnError(envelope)) return sentry.send(envelope)
-        if (held.length === 0 && (await taken(envelope))) return { statusCode: 200 }
-        if (holding.hold <= 0) return sentry.send(envelope)
-        held.push({ envelope, since: now() })
-        if (!waiting && !asking) {
-          waiting = true
-          later(holding.retry, () => void askAgain())
-        }
-        return {}
+        const first = (async () => {
+          if (held.length === 0 && (await taken(envelope))) return { statusCode: 200 }
+          if (holding.hold <= 0) return sentry.send(envelope)
+          held.push({ envelope, since: now() })
+          askLater()
+          return {}
+        })()
+        sending.add(first)
+        first.then(
+          () => sending.delete(first),
+          () => sending.delete(first),
+        )
+        return first
       },
-      // 「[Opus 5.5] A flush comes before the page or process may end: what is held goes to Sentry now.」
+      // 「[Opus 5.5] A flush comes before the page or process may end: the node is asked once more for what is」
+      // 「[Opus 5.5] held, first sends still asking included, and Sentry gets now what it does not take.」
       flush: async (timeout?: number) => {
-        while (held.length > 0) await sentry.send(held.shift()!.envelope)
+        await Promise.allSettled([...sending])
+        for (const one of held.splice(0)) if (!(await taken(one.envelope))) await toSentry(one.envelope)
         return (await Promise.all([toNode.flush(timeout), sentry.flush(timeout)])).every(Boolean)
       },
     }

@@ -164,6 +164,23 @@ final class ARestartIsWaitedOut: XCTestCase {
         XCTAssertEqual(clock.timeIntervalSince1970, 300, "held past the hold")
     }
 
+    func testAFlushWaitsForAFirstSendStillAskingAndSentryGetsWhatTheNodeRefuses() {
+        // 「[Opus 5.5] The node answers the first ask late, from another thread, while the flush waits.」
+        Report.later = { _, _ in }
+        Report.asking = { [unowned self] request, answer in
+            self.asked.append(request)
+            if self.asked.count == 1 {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { answer(false) }
+            } else {
+                answer(false)
+            }
+        }
+        Report.send(aFailure()) {}
+        Report.flush(timeout: 5)
+        XCTAssertEqual(asked.count, 2, "the node was not asked once more")
+        XCTAssertEqual(sentried, ["the node did not answer"], "what the node refused while the flush waited was left held")
+    }
+
     func testAFlushAsksTheNodeOnceMoreAndSentryGetsWhatItRefuses() {
         aNode(downFor: 360)
         Report.send(aFailure()) {}

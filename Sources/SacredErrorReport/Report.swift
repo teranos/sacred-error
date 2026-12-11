@@ -220,6 +220,10 @@ public enum Report {
     /// 「[Opus 5.5] refused is not held past this: the process may not come back. The node is asked once more,」
     /// 「[Opus 5.5] and Sentry gets what it still does not take.」
     public static func flush(timeout: TimeInterval) {
+        let until = DispatchTime.now() + timeout
+        // 「[Opus 5.5] First sends still asking the node are waited for: what it refuses of them is held, and」
+        // 「[Opus 5.5] so taken below.」
+        _ = posting.wait(timeout: until)
         lock.lock()
         let waited = held
         held = []
@@ -231,7 +235,7 @@ public enum Report {
                 posting.leave()
             }
         }
-        _ = posting.wait(timeout: .now() + timeout)
+        _ = posting.wait(timeout: until)
         if Thread.isMainThread {
             drain()
         } else {

@@ -383,4 +383,76 @@ mod tests {
             assert!(close(Duration::from_secs(10)), "it did not close in time");
         }
     }
+
+    /// 「[Opus 5.5] What reached Sentry, and how often the node was asked, for one error and this holding.」
+    fn sent_once(
+        answers: impl Fn(usize) -> u16 + Send + 'static,
+        holding: Holding,
+        before_close: Duration,
+    ) -> (usize, bool) {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counts = asked.clone();
+        let (node, took) = a_node_answering(move || {
+            answers(counts.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+        });
+        let held = Arc::new(Held::default());
+        let _open = report(Reporting {
+            node,
+            dsn: ["https://key", "sentry.invalid/1"].join("\u{40}"),
+            transport: Some(Arc::new(held.clone())),
+            holding: Some(holding),
+            ..Reporting::default()
+        })
+        .expect("it starts");
+        shown(&HERE.make(What::new(
+            Severity::Error,
+            "rooms",
+            "the room was not read",
+            "the node is restarting",
+        )));
+        std::thread::sleep(before_close);
+        assert!(close(Duration::from_secs(10)), "it did not close in time");
+        let at_sentry = held
+            .0
+            .lock()
+            .expect("held")
+            .join("\n")
+            .contains("the room was not read");
+        let at_node = took.lock().expect("kept").len();
+        (at_node, at_sentry)
+    }
+
+    // 「[Opus 5.5] A hold of 0 is node first as before: a node that takes it is asked, and Sentry gets nothing.」
+    #[test]
+    fn a_hold_of_zero_still_asks_the_node_first() {
+        let _one = ONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (at_node, at_sentry) = sent_once(
+            |_| 200,
+            Holding {
+                retry: Duration::ZERO,
+                hold: Duration::ZERO,
+            },
+            Duration::from_millis(200),
+        );
+        assert_eq!((at_node, at_sentry), (1, false));
+    }
+
+    // 「[Opus 5.5] A close asks the node once more: one back before its retry takes what it refused.」
+    #[test]
+    fn a_close_asks_the_node_once_more() {
+        let _one = ONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (at_node, at_sentry) = sent_once(
+            |asked| if asked == 0 { 503 } else { 200 },
+            Holding {
+                retry: Duration::from_mins(1),
+                hold: Duration::from_mins(1),
+            },
+            Duration::from_millis(300),
+        );
+        assert_eq!((at_node, at_sentry), (2, false));
+    }
 }
