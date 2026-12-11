@@ -422,6 +422,54 @@ mod tests {
         (at_node, at_sentry)
     }
 
+    // 「[Opus 5.5] CodeRabbit on #26: "an error that arrives while a stale refusal is set goes to Sentry at its」
+    // 「[Opus 5.5] own expiry without ever being asked." A refusal before an Error came does not count against it.」
+    #[test]
+    fn an_error_that_comes_after_a_refusal_is_asked_before_sentry_gets_it() {
+        let _one = ONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counts = asked.clone();
+        let (node, took) = a_node_answering(move || {
+            if counts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                503
+            } else {
+                200
+            }
+        });
+        let held = Arc::new(Held::default());
+        let _open = report(Reporting {
+            node,
+            dsn: ["https://key", "sentry.invalid/1"].join("\u{40}"),
+            transport: Some(Arc::new(held.clone())),
+            holding: Some(Holding {
+                retry: Duration::from_millis(400),
+                hold: Duration::from_millis(100),
+            }),
+            ..Reporting::default()
+        })
+        .expect("it starts");
+        let an_error = |said: &str| {
+            shown(&HERE.make(What::new(
+                Severity::Error,
+                "rooms",
+                said,
+                "the node is restarting",
+            )));
+        };
+        an_error("the room was not read");
+        std::thread::sleep(Duration::from_millis(250));
+        an_error("the room was not written");
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(close(Duration::from_secs(10)), "it did not close in time");
+        let at_sentry = held.0.lock().expect("held").join("\n");
+        let at_node = took.lock().expect("kept").join("\n");
+        assert!(at_sentry.contains("the room was not read"));
+        assert!(!at_sentry.contains("the room was not written"));
+        assert!(at_node.contains("the room was not written"));
+    }
+
     // 「[Opus 5.5] A hold of 0 is node first as before: a node that takes it is asked, and Sentry gets nothing.」
     #[test]
     fn a_hold_of_zero_still_asks_the_node_first() {

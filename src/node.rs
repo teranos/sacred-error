@@ -167,13 +167,12 @@ fn asks(
         if state.life != Life::Open && state.held.is_empty() {
             return;
         }
-        // 「[Opus 5.5] Only what the node refused waits out the hold: one not yet asked is asked first.」
-        while state.refused.is_some()
-            && state
-                .held
-                .front()
-                .is_some_and(|held| held.since.elapsed() >= holding.hold)
-        {
+        // 「[Opus 5.5] Only what the node refused waits out the hold: one not yet asked is asked first. A refusal」
+        // 「[Opus 5.5] counts for what was held when it came, not for what came after it.」
+        while state.held.front().is_some_and(|held| {
+            state.refused.is_some_and(|refused| refused >= held.since)
+                && held.since.elapsed() >= holding.hold
+        }) {
             if let Some(held) = state.held.pop_front() {
                 sentry.send_envelope(held.envelope);
             }
@@ -204,11 +203,14 @@ fn asks(
         }
         let wait = match (state.refused, state.held.front()) {
             (_, None) => Duration::from_hours(1),
-            (refused, Some(held)) => {
-                let retry = refused.map_or(Duration::ZERO, |refused| {
-                    holding.retry.saturating_sub(refused.elapsed())
-                });
-                retry.min(holding.hold.saturating_sub(held.since.elapsed()))
+            (None, Some(_)) => Duration::ZERO,
+            (Some(refused), Some(held)) => {
+                let retry = holding.retry.saturating_sub(refused.elapsed());
+                if refused >= held.since {
+                    retry.min(holding.hold.saturating_sub(held.since.elapsed()))
+                } else {
+                    retry
+                }
             }
         };
         state = shared

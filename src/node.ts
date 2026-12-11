@@ -124,10 +124,20 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
       later(holding.retry, () => void askAgain())
     }
 
-    const askAgain = async () => {
+    /** 「[Opus 5.5] The round of asking again now going, so a flush waits for what it is asking.」 */
+    let round: Promise<void> = Promise.resolve()
+    /** 「[Opus 5.5] Flushes still handing over, after their timeout too: a later flush waits for them as well.」 */
+    const handoffs = new Set<Promise<boolean>>()
+
+    const askAgain = (): Promise<void> => {
       waiting = false
-      if (asking) return
+      if (asking) return round
       asking = true
+      round = askingAgain()
+      return round
+    }
+
+    const askingAgain = async () => {
       try {
         // 「[Opus 5.5] Oldest first; the first the node does not take ends this round.」
         for (const one of held.filter((one) => tookLate.has(one.envelope as object))) takeOff(one)
@@ -167,14 +177,19 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
       // 「[Opus 5.5] still being handed over then goes on, unwaited, and the flush says it did not all leave.」
       flush: async (timeout?: number) => {
         const started = Date.now()
+        // 「[Opus 5.5] A round of asking again is waited for first: what it is asking the node is not asked」
+        // 「[Opus 5.5] twice, and what it gets taken is not sent to Sentry.」
+        const before = [...sending, round, ...handoffs]
         const handing = (async () => {
-          await Promise.allSettled([...sending])
+          await Promise.allSettled(before)
           for (const one of held.splice(0)) {
             if (tookLate.has(one.envelope as object)) continue
             if (!(await taken(one.envelope))) await toSentry(one.envelope)
           }
           return true
         })()
+        handoffs.add(handing)
+        void handing.finally(() => handoffs.delete(handing))
         let timer: ReturnType<typeof setTimeout> | undefined
         const handed =
           timeout === undefined

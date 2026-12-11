@@ -157,3 +157,33 @@ test("what the node takes after it was no longer waited for is neither asked aga
   expect(toNode).toEqual(["A"])
   expect(toSentry).toEqual([])
 })
+
+// 「[Opus 5.5] CodeRabbit on #26: "If `askAgain()` is already awaiting A at `src/node.ts:135`, this line sends A again."」
+test("a flush during a round of asking again waits for it: what the round gets taken is not asked again nor sent to Sentry", async () => {
+  let answer: (status: number) => void = () => {}
+  const { sending, toNode, toSentry, calls } = aPair(() =>
+    toNode.length === 2 ? new Promise((r) => (answer = r)) : Promise.resolve(503),
+  )
+  await sending.send(anError("A"))
+  calls.shift()?.()
+  const flushed = sending.flush()
+  answer(200)
+  expect(await flushed).toBe(true)
+  expect(toNode).toEqual(["A", "A"])
+  expect(toSentry).toEqual([])
+})
+
+// 「[Opus 5.5] CodeRabbit on #26: "If that flush times out, a second flush sees an empty queue and no tracked first sends."」
+test("a flush after one that ran out of time waits for what that one is still handing over", async () => {
+  let answer: (status: number) => void = () => {}
+  const { sending, toNode, toSentry } = aPair(() =>
+    toNode.length === 2 ? new Promise((r) => (answer = r)) : Promise.resolve(503),
+  )
+  await sending.send(anError("A"))
+  await sending.send(anError("B"))
+  expect(await sending.flush(1)).toBe(false)
+  const again = sending.flush()
+  answer(503)
+  expect(await again).toBe(true)
+  expect(toSentry).toEqual(["A", "B"])
+})

@@ -183,6 +183,25 @@ final class ARestartIsWaitedOut: XCTestCase {
         XCTAssertEqual(sentried.count, 1, "sent to Sentry twice")
     }
 
+    // 「[Opus 5.5] CodeRabbit on #26: "If this retry accepts A but the flush request refuses A, flush sends an」
+    // 「[Opus 5.5] accepted error to Sentry."」
+    func testAFlushWaitsForAnAskAgainAndWhatItGetsTakenIsNotAskedOnceMore() {
+        Report.asking = { [unowned self] request, answer in
+            self.asked.append(request)
+            if self.asked.count == 2 {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { answer(true) }
+            } else {
+                answer(false)
+            }
+        }
+        Report.send(aFailure()) {}
+        laters.removeFirst()()
+        Report.flush(timeout: 5)
+        XCTAssertEqual(asked.count, 2, "what the retry was asking was asked again")
+        XCTAssertEqual(sentried, [], "what the node took was sent to Sentry")
+        waitOut()
+    }
+
     func testAFlushAsksTheNodeOnceMoreAndSentryGetsWhatItRefuses() {
         aNode(downFor: 360)
         Report.send(aFailure()) {}

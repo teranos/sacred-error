@@ -149,7 +149,11 @@ public enum Report {
             return
         }
         lock.unlock()
+        // 「[Opus 5.5] In posting, as a first send is: a flush waits for this ask, so what it gets taken is not」
+        // 「[Opus 5.5] asked again by the flush, nor sent to Sentry when that ask is refused.」
+        posting.enter()
         asking(first.asked) { took in
+            defer { posting.leave() }
             lock.lock()
             if took {
                 held.removeAll { $0.one == first.one }
