@@ -44,15 +44,23 @@ public enum Report {
             if started { return }
             started = true
             tags = said
-            SentrySDK.start { options in
-                options.dsn = dsn
-                options.releaseName = release
-                if let reading {
-                    options.beforeSend = { event in
-                        reading(event)
-                        return nil
-                    }
-                }
+            SentrySDK.start { options in configure(options, dsn: dsn, release: release) }
+        }
+    }
+
+    // "Is the island killing it again?"
+    /// 「[Opus 5.5] What the client is started with. Sentry's own capture of a 5xx answer is off: on the node's」
+    /// 「[Opus 5.5] 503 at 11:10:26 on 2026-12-11 it made 9 HTTPClientError events beside the island's 3 Errors, 3」
+    /// 「[Opus 5.5] of them for the island handing its Errors to the node. An answer that fails is an Error here」
+    /// 「[Opus 5.5] when the app says so, in its own words, and is sent once.」
+    static func configure(_ options: Options, dsn: String, release: String) {
+        options.dsn = dsn
+        options.releaseName = release
+        options.enableCaptureFailedRequests = false
+        if let reading {
+            options.beforeSend = { event in
+                reading(event)
+                return nil
             }
         }
     }
