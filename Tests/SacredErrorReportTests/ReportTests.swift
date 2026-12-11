@@ -419,6 +419,12 @@ final class ARestartIsWaitedOut: XCTestCase {
         // 「[Opus 5.5] CodeRabbit on #26: URL.path decodes %2F, so /a%2Fb and /a/b were one file.」
         let slashed = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://c.example/a%2Fb", sender: "island"))))
         XCTAssertNotEqual(slashed, nested, "/a%2Fb and /a/b share a file")
+        // 「[Opus 5.5] CodeRabbit on #26: the - between sender and node was also a - a sender or node could hold.」
+        let dashedNode = try XCTUnwrap(
+            saved.keepingIn("app", try XCTUnwrap(Report.errorsAt("https://a.example/-https://b.example", sender: "app"))))
+        let dashedSender = try XCTUnwrap(
+            saved.keepingIn("app-https://a.example/", try XCTUnwrap(Report.errorsAt("https://b.example", sender: "app"))))
+        XCTAssertNotEqual(dashedNode, dashedSender, "a - in the sender and a - in the node share a file")
         for name in [one, other, atA, atB, nested, joined, plain, upper, slashed].map(\.lastPathComponent) {
             XCTAssertEqual(name, name.lowercased())
         }

@@ -156,14 +156,14 @@ public enum Report {
         guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return nil
         }
-        // 「[Opus 5.5] Scheme, host, port and path, each byte that is not a lowercase letter, digit, . or - written as」
+        // 「[Opus 5.5] Scheme, host, port and path, each byte that is not a lowercase letter, digit or . written as」
         // 「[Opus 5.5] _ and its hex: two nodes never share a name, /a/b and /a_b included, and the name is all」
         // 「[Opus 5.5] lowercase, so /a and /A stay two files on a disk that does not tell case apart.」
         func named(_ said: String) -> String {
             said.utf8.map { byte -> String in
                 switch byte {
-                case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "."),
-                    UInt8(ascii: "-"):
+                // 「[Opus 5.5] CodeRabbit on #26: - kept as it was let a sender's - pass for the one between sender and node.」
+                case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "."):
                     return String(UnicodeScalar(byte))
                 default:
                     return String(format: "_%02x", byte)
