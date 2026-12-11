@@ -1,17 +1,22 @@
 //! "so what if that dsn is our own node, and it forwards?"
 //! "no, im saying, it sits next to it, as a 2nd dsn, and we still send to sentry if we cant send to the node"
+//! "And a lot, if not most of it is operational noise or bad handling of a node that is expected to go down frequently"
 //!
-//! 「[Opus 5.5] An envelope that carries an error goes to the node first, on a thread of its own, and to」
-//! 「[Opus 5.5] Sentry's own transport when the node does not take it. Every other envelope goes to Sentry as」
-//! 「[Opus 5.5] it did.」
+//! 「[Opus 5.5] An envelope that carries an error goes to the node first, on a thread of its own. When the」
+//! 「[Opus 5.5] node does not take it, it is held and the node asked again; Sentry's own transport gets it」
+//! 「[Opus 5.5] once the node has not taken it within the hold, or on a flush. Every other envelope goes to」
+//! 「[Opus 5.5] Sentry as it did.」
 
-use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use sentry::{Envelope, Transport, TransportFactory, TransportOptions};
 
-/// 「[Opus 5.5] How many envelopes may wait for the node. Past it the node is not keeping up, and Sentry is next.」
+use crate::report::Holding;
+
+/// 「[Opus 5.5] How many envelopes may be held for the node. Past it, Sentry is next.」
 const WAITING: usize = 64;
 
 /// 「[Opus 5.5] How long one hand-over waits for the node to answer.」
@@ -21,43 +26,190 @@ const WAITED: Duration = Duration::from_secs(5);
 pub(crate) struct NodeFirst {
     pub(crate) node: sentry::types::Dsn,
     pub(crate) sentry: Arc<dyn TransportFactory>,
+    pub(crate) holding: Holding,
+    pub(crate) keep_in: Option<PathBuf>,
 }
 
 impl TransportFactory for NodeFirst {
     fn create_transport_with_options(&self, options: TransportOptions) -> Arc<dyn Transport> {
         let sentry = self.sentry.create_transport_with_options(options);
-        Arc::new(ToNode::start(&self.node, sentry))
+        Arc::new(ToNode::start(
+            &self.node,
+            sentry,
+            self.holding,
+            self.keep_in.clone(),
+        ))
     }
 }
 
-/// 「[Opus 5.5] How many hand-overs are under way, so a flush waits for them.」
-type Pending = Arc<(Mutex<usize>, Condvar)>;
+struct Held {
+    envelope: Envelope,
+    /// 「[Opus 5.5] The node itself refused this one: only such a one goes to Sentry by its age.」
+    refused: bool,
+    since: Instant,
+    /// 「[Opus 5.5] since, as a time a later process can read.」
+    at: SystemTime,
+}
+
+// "sacred-error should be the main owner of what we see as an error, the way an end user would experience it."
+// 「[Opus 5.5] What is held, kept in a file: for each, a line of when it happened in ms since the epoch and」
+// 「[Opus 5.5] the envelope's length, then the envelope as it is sent.」
+fn keep(state: &mut State) {
+    let Some(file) = &state.keep_in else {
+        return;
+    };
+    state.unkept = !written(file, &state.held);
+}
+
+/// 「[Opus 5.5] Whether everything held is in file now: a write that failed, or one envelope that could not」
+/// 「[Opus 5.5] be written, leaves what is held unkept.」
+fn written(file: &PathBuf, held: &VecDeque<Held>) -> bool {
+    if held.is_empty() {
+        return std::fs::remove_file(file).is_ok() || !file.exists();
+    }
+    let mut kept = Vec::new();
+    let mut whole_of_each = true;
+    for held in held {
+        let mut whole = Vec::new();
+        if held.envelope.to_writer(&mut whole).is_err() {
+            whole_of_each = false;
+            continue;
+        }
+        let ms = held
+            .at
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        kept.extend_from_slice(format!("{ms} {}\n", whole.len()).as_bytes());
+        kept.extend_from_slice(&whole);
+    }
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    // 「[Opus 5.5] Written beside and moved over, so a process ended mid-write leaves the last whole file. The」
+    // 「[Opus 5.5] name beside is the whole name and more, so it is never the file itself.」
+    let mut beside = file.as_os_str().to_owned();
+    beside.push(format!(".{}.writing", std::process::id()));
+    let beside = PathBuf::from(beside);
+    let moved = std::fs::write(&beside, kept).is_ok() && std::fs::rename(&beside, file).is_ok();
+    if !moved {
+        let _ = std::fs::remove_file(&beside);
+    }
+    moved && whole_of_each
+}
+
+/// 「[Opus 5.5] What an earlier process kept, from when it happened, oldest first.」
+fn kept(file: &PathBuf) -> VecDeque<Held> {
+    let mut held = VecDeque::new();
+    let Ok(said) = std::fs::read(file) else {
+        return held;
+    };
+    let mut rest = said.as_slice();
+    while let Some(end) = rest.iter().position(|b| *b == b'\n') {
+        let line = String::from_utf8_lossy(&rest[..end]).into_owned();
+        let mut parts = line.split(' ');
+        let (Some(Ok(ms)), Some(Ok(length))) = (
+            parts.next().map(str::parse::<u64>),
+            parts.next().map(str::parse::<usize>),
+        ) else {
+            break;
+        };
+        let Some(whole) = rest.get(end + 1..end + 1 + length) else {
+            break;
+        };
+        rest = &rest[end + 1 + length..];
+        let Ok(envelope) = Envelope::from_slice(whole) else {
+            continue;
+        };
+        let at = SystemTime::UNIX_EPOCH + Duration::from_millis(ms);
+        let age = SystemTime::now().duration_since(at).unwrap_or_default();
+        let since = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
+        held.push_back(Held {
+            envelope,
+            refused: false,
+            since,
+            at,
+        });
+    }
+    held
+}
+
+/// 「[Opus 5.5] What waits for the node, and what the thread that asks it is told.」
+#[derive(Default)]
+struct State {
+    held: VecDeque<Held>,
+    /// 「[Opus 5.5] When the node last did not take one; none while it takes them.」
+    refused: Option<Instant>,
+    /// 「[Opus 5.5] One is being handed over now.」
+    asking: bool,
+    /// 「[Opus 5.5] A flush asked for: the node is asked once more, and what it does not take goes to Sentry,」
+    /// 「[Opus 5.5] or, with a file, stays held and kept.」
+    release: bool,
+    life: Life,
+    keep_in: Option<PathBuf>,
+    /// 「[Opus 5.5] The last write of `keep_in` did not keep all that is held: nothing past this process has it.」
+    unkept: bool,
+}
+
+impl State {
+    /// 「[Opus 5.5] What is held is in a file a later process loads.」
+    fn kept(&self) -> bool {
+        self.keep_in.is_some() && !self.unkept
+    }
+}
+
+/// 「[Opus 5.5] Whether more is taken, and whether the thread that asks the node is still there to wait for.」
+#[derive(Default, PartialEq, Eq)]
+enum Life {
+    #[default]
+    Open,
+    Closed,
+    /// 「[Opus 5.5] The thread that asks the node has ended: nothing waits for it.」
+    Ended,
+}
+
+type Shared = Arc<(Mutex<State>, Condvar)>;
+
+fn lock(shared: &Shared) -> MutexGuard<'_, State> {
+    shared.0.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 struct ToNode {
-    waiting: SyncSender<Envelope>,
-    pending: Pending,
+    shared: Shared,
     sentry: Arc<dyn Transport>,
 }
 
 impl ToNode {
-    fn start(node: &sentry::types::Dsn, sentry: Arc<dyn Transport>) -> Self {
-        let (waiting, taken) = sync_channel::<Envelope>(WAITING);
-        let pending: Pending = Arc::new((Mutex::new(0), Condvar::new()));
+    fn start(
+        node: &sentry::types::Dsn,
+        sentry: Arc<dyn Transport>,
+        holding: Holding,
+        keep_in: Option<PathBuf>,
+    ) -> Self {
+        let held = keep_in.as_ref().map(kept).unwrap_or_default();
+        let shared: Shared = Arc::new((
+            Mutex::new(State {
+                held,
+                keep_in,
+                ..State::default()
+            }),
+            Condvar::new(),
+        ));
         let at = node.envelope_api_url().to_string();
         let auth = format!(
             "Sentry sentry_version=7, sentry_client=sacred-error, sentry_key={}",
             node.public_key()
         );
-        let (to_sentry, done) = (sentry.clone(), pending.clone());
+        let (to_sentry, state) = (sentry.clone(), shared.clone());
         std::thread::spawn(move || {
             // 「[Opus 5.5] Made on this thread: a blocking client is not made inside an async runtime, where a binary starts reporting.」
             let client = reqwest::blocking::Client::builder()
                 .timeout(WAITED)
                 .build()
                 .ok();
-            for envelope in taken {
+            let taken = |envelope: &Envelope| {
                 let mut whole = Vec::new();
-                let took = envelope.to_writer(&mut whole).is_ok()
+                envelope.to_writer(&mut whole).is_ok()
                     && client.as_ref().is_some_and(|client| {
                         client
                             .post(&at)
@@ -66,43 +218,140 @@ impl ToNode {
                             .body(whole)
                             .send()
                             .is_ok_and(|answer| answer.status().is_success())
-                    });
-                if !took {
-                    to_sentry.send_envelope(envelope);
-                }
-                let (count, changed) = &*done;
-                let mut count = count
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                *count -= 1;
-                changed.notify_all();
-            }
+                    })
+            };
+            asks(&state, &taken, to_sentry.as_ref(), holding);
+            lock(&state).life = Life::Ended;
+            state.1.notify_all();
         });
-        ToNode {
-            waiting,
-            pending,
-            sentry,
-        }
+        ToNode { shared, sentry }
     }
 
-    /// 「[Opus 5.5] Waits until no hand-over is under way, or the timeout. True: none is.」
+    /// 「[Opus 5.5] Waits until nothing is held or being handed over and the flush is done, or the timeout.」
+    /// 「[Opus 5.5] True: nothing is. A flush left undone would send the next error to Sentry unheld.」
     fn settled(&self, timeout: Duration) -> bool {
         let until = Instant::now() + timeout;
-        let (count, changed) = &*self.pending;
-        let mut count = count
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while *count > 0 {
+        let mut state = lock(&self.shared);
+        while state.life != Life::Ended
+            && ((!state.kept() && !state.held.is_empty()) || state.asking || state.release)
+        {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return false;
             }
-            count = changed
-                .wait_timeout(count, left)
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+            state = self
+                .shared
+                .1
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
         true
+    }
+
+    fn released(&self, timeout: Duration, close: bool) -> bool {
+        {
+            let mut state = lock(&self.shared);
+            state.release = true;
+            if close && state.life == Life::Open {
+                state.life = Life::Closed;
+            }
+            // 「[Opus 5.5] Asked once more, even of a node that refused: it may be back before its retry.」
+            state.refused = None;
+        }
+        self.shared.1.notify_all();
+        self.settled(timeout)
+    }
+}
+
+/// 「[Opus 5.5] The thread that asks the node: oldest first, again every `retry` while it does not take」
+/// 「[Opus 5.5] them, and to Sentry what has waited `hold`, or everything on a flush.」
+fn asks(
+    shared: &Shared,
+    taken: &dyn Fn(&Envelope) -> bool,
+    sentry: &dyn Transport,
+    holding: Holding,
+) {
+    let mut state = lock(shared);
+    loop {
+        // 「[Opus 5.5] A flush asks the node first: once it does not take one, what is held is sent to Sentry」
+        // 「[Opus 5.5] at once.」
+        if state.release && (state.refused.is_some() || state.held.is_empty()) {
+            // 「[Opus 5.5] With a file, what the node refused stays held and kept: the age alone sends it to Sentry.」
+            // 「[Opus 5.5] What the file could not keep would end with the process: it leaves now, as without one.」
+            if !state.kept() {
+                while let Some(held) = state.held.pop_front() {
+                    sentry.send_envelope(held.envelope);
+                }
+                keep(&mut state);
+            }
+            state.release = false;
+            shared.1.notify_all();
+        }
+        if state.life != Life::Open && (state.held.is_empty() || state.kept()) && !state.release {
+            return;
+        }
+        // 「[Opus 5.5] Only what the node itself refused waits out the hold: one that waited behind it is asked」
+        // 「[Opus 5.5] next, at once, and goes to Sentry only once the node has refused it too.」
+        while state
+            .held
+            .front()
+            .is_some_and(|held| held.refused && held.since.elapsed() >= holding.hold)
+        {
+            if let Some(held) = state.held.pop_front() {
+                sentry.send_envelope(held.envelope);
+            }
+            state.refused = None;
+            keep(&mut state);
+            shared.1.notify_all();
+        }
+        let due = state
+            .refused
+            .is_none_or(|refused| refused.elapsed() >= holding.retry);
+        if due && !state.held.is_empty() {
+            // 「[Opus 5.5] Asked from a copy: the one asked stays held, and kept, until the node has answered.」
+            let Some(envelope) = state.held.front().map(|held| held.envelope.clone()) else {
+                continue;
+            };
+            state.asking = true;
+            drop(state);
+            let took = taken(&envelope);
+            state = lock(shared);
+            state.asking = false;
+            if took {
+                state.held.pop_front();
+                state.refused = None;
+                keep(&mut state);
+            } else if holding.hold.is_zero() {
+                state.held.pop_front();
+                keep(&mut state);
+                sentry.send_envelope(envelope);
+            } else {
+                state.refused = Some(Instant::now());
+                if let Some(held) = state.held.front_mut() {
+                    held.refused = true;
+                }
+            }
+            shared.1.notify_all();
+            continue;
+        }
+        let wait = match (state.refused, state.held.front()) {
+            (_, None) => Duration::from_hours(1),
+            (None, Some(_)) => Duration::ZERO,
+            (Some(refused), Some(held)) => {
+                let retry = holding.retry.saturating_sub(refused.elapsed());
+                if held.refused {
+                    retry.min(holding.hold.saturating_sub(held.since.elapsed()))
+                } else {
+                    retry
+                }
+            }
+        };
+        state = shared
+            .1
+            .wait_timeout(state, wait)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
     }
 }
 
@@ -112,29 +361,33 @@ impl Transport for ToNode {
             self.sentry.send_envelope(envelope);
             return;
         }
-        let (count, _) = &*self.pending;
-        *count
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
-        if let Err(TrySendError::Full(envelope) | TrySendError::Disconnected(envelope)) =
-            self.waiting.try_send(envelope)
-        {
-            *count
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) -= 1;
+        let mut state = lock(&self.shared);
+        if state.held.len() >= WAITING || state.life != Life::Open {
+            drop(state);
             self.sentry.send_envelope(envelope);
+            return;
         }
+        state.held.push_back(Held {
+            envelope,
+            refused: false,
+            since: Instant::now(),
+            at: SystemTime::now(),
+        });
+        keep(&mut state);
+        drop(state);
+        self.shared.1.notify_all();
     }
 
+    // 「[Opus 5.5] A flush comes before the process may end: the node is asked once more, and Sentry gets what it does not take.」
     fn flush(&self, timeout: Duration) -> bool {
         let started = Instant::now();
-        let settled = self.settled(timeout);
+        let settled = self.released(timeout, false);
         settled && self.sentry.flush(timeout.saturating_sub(started.elapsed()))
     }
 
     fn shutdown(&self, timeout: Duration) -> bool {
         let started = Instant::now();
-        let settled = self.settled(timeout);
+        let settled = self.released(timeout, true);
         settled
             && self
                 .sentry

@@ -75,3 +75,55 @@ for (const node of [
     report({ dsn: "", release: "r", environment: "e" })
   })
 }
+
+// "And a lot, if not most of it is operational noise or bad handling of a node that is expected to go down frequently"
+// 「[Opus 5.5] A node that restarts is waited out: the error is held, the node asked again, and Sentry gets」
+// 「[Opus 5.5] it only when the node stays gone past the hold.」
+for (const restart of [
+  { named: "the node is back after 2 minutes", downFor: 120_000, sentry: false },
+  { named: "the node is gone for 6 minutes", downFor: 360_000, sentry: true },
+]) {
+  test(`a restart is waited out: ${restart.named}`, async () => {
+    let clock = 0
+    const calls: Array<{ at: number; call: () => void }> = []
+    const toNode: string[] = []
+    const toSentry: string[] = []
+    const sentryDSN = new URL("https://sentry.invalid/1")
+    sentryDSN.username = "key"
+    const nodeDSN = new URL("https://node.invalid/ix/sentry/1")
+    nodeDSN.username = "page"
+    report({
+      node: nodeDSN.href,
+      dsn: sentryDSN.href,
+      release: "r",
+      environment: "e",
+      holding: { retry: 15_000, hold: 300_000, now: () => clock, later: (ms, call) => void calls.push({ at: clock + ms, call }) },
+      transport: (o) =>
+        createTransport(o, async (request) => {
+          if (o.url.startsWith("https://node.invalid/ix/sentry/api/1/envelope/")) {
+            toNode.push(String(request.body))
+            return { statusCode: clock < restart.downFor ? 503 : 200 }
+          }
+          toSentry.push(String(request.body))
+          return { statusCode: 200 }
+        }),
+    })
+    shown(from("page").make({ severity: "error", context: { surface: "rooms" }, title: "the room was not read" }))
+    // 「[Opus 5.5] The client sends on its own time: wait until the node was asked and the error held.」
+    for (let i = 0; i < 100 && calls.length === 0; i++) await new Promise((r) => setTimeout(r, 10))
+    expect(toNode.length).toBe(1)
+    expect(toSentry.join("\n").includes("the room was not read")).toBe(false)
+    // 「[Opus 5.5] Seven minutes pass, a retry at a time.」
+    while (calls.length > 0 && clock <= 420_000) {
+      const next = calls.shift()!
+      clock = next.at
+      next.call()
+      for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 1))
+    }
+    expect(toNode.length).toBeGreaterThan(1)
+    expect(toNode.at(-1)).toContain("the room was not read")
+    expect(toSentry.join("\n").includes("the room was not read")).toBe(restart.sentry)
+    expect(calls.length).toBe(0)
+    report({ dsn: "", release: "r", environment: "e" })
+  })
+}
