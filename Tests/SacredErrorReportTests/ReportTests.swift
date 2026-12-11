@@ -378,7 +378,7 @@ final class ARestartIsWaitedOut: XCTestCase {
         let joined = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://c.example/a_b", sender: "island"))))
         let plain = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("http://c.example/a", sender: "island"))))
         XCTAssertEqual(
-            one.lastPathComponent, "held-island-https_3A_2F_2Fa.example_3A8443_2Fix_2Fsentry_2Fapi_2F1_2Fenvelope_2F.json")
+            one.lastPathComponent, "held-island-https_3A_2F_2Fa.example_3A8443_2Fix_2Fsentry_2Fapi_2F1_2Fenvelope.json")
         XCTAssertNotEqual(one, other)
         XCTAssertNotEqual(atA, atB, "two nodes on one host share a file")
         XCTAssertNotEqual(nested, joined, "/a/b and /a_b share a file")
