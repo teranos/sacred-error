@@ -36,6 +36,18 @@ final class AnErrorIsSentWhole: XCTestCase {
     }
 }
 
+// "Is the island killing it again?"
+// 「[Opus 5.5] A failed answer leaves as the app's Error only, not again as Sentry's own HTTPClientError.」
+final class AFailedAnswerIsNotSentTwice: XCTestCase {
+    func testSentryDoesNotCaptureFailedRequests() {
+        let options = Options()
+        XCTAssertTrue(options.enableCaptureFailedRequests, "sentry-cocoa's default, which this turns off")
+        Report.configure(options, dsn: "https://key@sentry.invalid/1", release: "island@1")
+        XCTAssertFalse(options.enableCaptureFailedRequests)
+        XCTAssertEqual(options.releaseName, "island@1")
+    }
+}
+
 // "so what if that dsn is our own node, and it forwards?"
 // "no, im saying, it sits next to it, as a 2nd dsn, and we still send to sentry if we cant send to the node"
 // 「[Opus 5.5] An Error goes to the node first, whole; Sentry gets it only when the node does not take it.」
