@@ -181,7 +181,9 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
           if (!held.includes(first)) continue
           if (first.since > now() - holding.hold) break
           takeOff(first)
-          await toSentry(first.envelope)
+          // 「[Opus 5.5] CodeRabbit on QNTX-Web #164: awaited, a send that never settled held every later one.」
+          // 「[Opus 5.5] Not waited for: the transport's own flush, which a flush ends with, waits for it.」
+          void toSentry(first.envelope)
         }
       } finally {
         asking = false

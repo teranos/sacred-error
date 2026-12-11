@@ -123,6 +123,21 @@ test("Sentry refusing an expired one does not stop the rest from being asked aga
   expect(calls.length).toBe(0)
 })
 
+// 「[Opus 5.5] CodeRabbit on QNTX-Web #164: "While a send can remain pending, later Errors are not retried against the node and are not sent to Sentry."」
+test("a send to Sentry that never settles does not stop the rest from being asked again", async () => {
+  const { sending, toNode, toSentry, calls, step, now } = aPair(
+    async () => 503,
+    async (title) => (title === "A" ? new Promise<number>(() => {}) : 200),
+  )
+  await sending.send(anError("A"))
+  for (let i = 0; i < 10; i++) await step()
+  await sending.send(anError("B"))
+  while (calls.length > 0 && now() <= 600_000) await step()
+  expect(toSentry).toEqual(["A", "B"])
+  expect(toNode.at(-1)).toBe("B")
+  expect(calls.length).toBe(0)
+})
+
 test("a flush keeps to its timeout when the node does not answer, and says it did not all leave", async () => {
   let answered = 0
   const { sending, settle } = aPair((title) => {
