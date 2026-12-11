@@ -30,6 +30,12 @@ pub struct Reporting {
     pub transport: Option<Arc<dyn sentry::TransportFactory>>,
     /// 「[Opus 5.5] How an error the node did not take waits for it: [`RESTART`] when none is given.」
     pub holding: Option<Holding>,
+    /// "sacred-error should be the main owner of what we see as an error, the way an end user would experience it."
+    /// 「[Opus 5.5] The file what the node did not take is kept in, with when it happened, so a process that ends」
+    /// 「[Opus 5.5] does not end it: the next to start with this file goes on with it. With one, a flush or close」
+    /// 「[Opus 5.5] asks the node once more and keeps what it refuses; Sentry gets an error only once it has」
+    /// 「[Opus 5.5] waited the hold. With none, a flush or close sends Sentry what the node refuses.」
+    pub keep_in: Option<std::path::PathBuf>,
 }
 
 // "And a lot, if not most of it is operational noise or bad handling of a node that is expected to go down frequently"
@@ -94,6 +100,7 @@ pub fn report(r: Reporting) -> Result<Reporter, String> {
             node,
             sentry,
             holding: r.holding.unwrap_or(RESTART),
+            keep_in: r.keep_in,
         }));
     }
     // 「[Opus 5.5] Deprecated in name only: the tracing integration still reads it.」
@@ -150,12 +157,12 @@ pub fn close(within: Duration) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{close, failed, report, shown, Holding, Reporting};
+    use super::{close, failed, report, shown, Holding, Reporting, RESTART};
     use crate::{Origin, Severity, What};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     /// 「[Opus 5.5] One client is started at a time: report starts the process's own.」
     static ONE: Mutex<()> = Mutex::new(());
@@ -468,6 +475,110 @@ mod tests {
         assert!(at_sentry.contains("the room was not read"));
         assert!(!at_sentry.contains("the room was not written"));
         assert!(at_node.contains("the room was not written"));
+    }
+
+    // "sacred-error should be the main owner of what we see as an error, the way an end user would experience it."
+    /// 「[Opus 5.5] One process: a node answering as said, an error shown, waited for, and closed. It says what」
+    /// 「[Opus 5.5] the node took and what Sentry got.」
+    fn a_process(
+        answers: u16,
+        holding: Holding,
+        keep_in: &std::path::Path,
+        shows: bool,
+        runs: Duration,
+    ) -> (usize, usize) {
+        let (node, took) = a_node_answering(move || answers);
+        let held = Arc::new(Held::default());
+        let _open = report(Reporting {
+            node,
+            dsn: ["https://key", "sentry.invalid/1"].join("\u{40}"),
+            transport: Some(Arc::new(held.clone())),
+            holding: Some(holding),
+            keep_in: Some(keep_in.to_path_buf()),
+            ..Reporting::default()
+        })
+        .expect("it starts");
+        if shows {
+            shown(&HERE.make(What::new(
+                Severity::Error,
+                "rooms",
+                "the room was not read",
+                "the node is restarting",
+            )));
+        }
+        std::thread::sleep(runs);
+        assert!(close(Duration::from_secs(10)), "it did not close in time");
+        let it = |sent: &Vec<String>| {
+            sent.iter()
+                .filter(|one| one.contains("the room was not read"))
+                .count()
+        };
+        let at_sentry = it(&held.0.lock().expect("held"));
+        let at_node = it(&took.lock().expect("kept"));
+        (at_node, at_sentry)
+    }
+
+    fn a_file() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "sacred-error-held-{}-{}.kept",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn a_close_with_a_file_asks_the_node_once_more_and_keeps_what_it_refuses() {
+        let _one = ONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let file = a_file();
+        let (at_node, at_sentry) = a_process(503, RESTART, &file, true, Duration::from_millis(200));
+        assert_eq!(at_node, 2, "the node was not asked once more");
+        assert_eq!(at_sentry, 0, "a close sent it to Sentry early");
+        assert!(file.exists(), "it was not kept");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_later_process_takes_up_what_was_kept_and_a_node_back_by_then_takes_it() {
+        let _one = ONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let file = a_file();
+        let _ = a_process(503, RESTART, &file, true, Duration::from_millis(200));
+        let (at_node, at_sentry) =
+            a_process(200, RESTART, &file, false, Duration::from_millis(300));
+        assert_eq!(at_node, 1, "the later process did not ask the node");
+        assert_eq!(at_sentry, 0);
+        assert!(!file.exists(), "what the node took is still kept");
+    }
+
+    #[test]
+    fn a_later_process_and_a_node_still_gone_send_sentry_it_once_at_the_hold_from_when_it_happened()
+    {
+        let _one = ONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let file = a_file();
+        let holding = Holding {
+            retry: Duration::from_millis(100),
+            hold: Duration::from_millis(800),
+        };
+        let started = Instant::now();
+        let (_, first) = a_process(503, holding, &file, true, Duration::from_millis(200));
+        assert_eq!(first, 0);
+        // 「[Opus 5.5] The later process runs past the hold from when it happened, not from when it started.」
+        let (_, early) = a_process(503, holding, &file, false, Duration::from_millis(100));
+        assert!(
+            started.elapsed() >= Duration::from_millis(800) || early == 0,
+            "Sentry got it before the hold from when it happened"
+        );
+        let (_, later) = a_process(503, holding, &file, false, Duration::from_millis(800));
+        assert_eq!(early + later, 1, "Sentry got it other than once");
+        assert!(!file.exists());
     }
 
     // 「[Opus 5.5] A hold of 0 is node first as before: a node that takes it is asked, and Sentry gets nothing.」
