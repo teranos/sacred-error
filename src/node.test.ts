@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { type Keeping, keptIn, type Store } from "./kept"
 import { nodeFirst } from "./node"
 
 // "And a lot, if not most of it is operational noise or bad handling of a node that is expected to go down frequently"
@@ -17,11 +18,13 @@ function aPair(
   node: (title: string) => Promise<number>,
   sentry: (title: string) => Promise<number> = async () => 200,
   answer?: number,
+  store?: (now: () => number) => Store,
+  start = 0,
 ) {
   const toNode: string[] = []
   const toSentry: string[] = []
   const calls: Array<() => void> = []
-  let clock = 0
+  let clock = start
   const make = (o: { url: string }) => ({
     send: async ([, [[, title]]]: Envelope) => {
       if (o.url.startsWith("https://node.invalid/")) {
@@ -37,6 +40,7 @@ function aPair(
     retry: 15_000,
     hold: 300_000,
     answer,
+    ...(store ? { store: store(() => clock) } : {}),
     now: () => clock,
     later: (ms, call) =>
       void calls.push(() => {
@@ -212,4 +216,56 @@ test("a round of asking again begun while a flush waits for a first send is wait
   // 「[Opus 5.5] The round, once the node took A, asks B; the flush, once the round is done, asks B once more.」
   expect(toNode).toEqual(["A", "B", "A", "B", "B"])
   expect(toSentry).toEqual(["B"])
+})
+
+// "sacred-error should be the main owner of what we see as an error, the way an end user would experience it."
+// 「[Opus 5.5] With a store: a hidden tab, a closed page and a killed app send nothing early; the age is all.」
+
+function aStorage(): Keeping {
+  const kept = new Map<string, string>()
+  return {
+    getItem: (key) => kept.get(key) ?? null,
+    setItem: (key, value) => void kept.set(key, value),
+    removeItem: (key) => void kept.delete(key),
+    key: (i) => [...kept.keys()][i] ?? null,
+    get length() {
+      return kept.size
+    },
+  }
+}
+
+test("a flush with a store, as when a tab is hidden, offers the node once more and keeps what it refuses: Sentry gets nothing", async () => {
+  const storage = aStorage()
+  const { sending, toNode, toSentry } = aPair(async () => 503, undefined, undefined, (now) => keptIn(storage, NODE, 300_000, now))
+  await sending.send(anError("A"))
+  expect(await sending.flush()).toBe(true)
+  expect(toNode).toEqual(["A", "A"])
+  expect(toSentry).toEqual([])
+  expect(storage.length).toBe(1)
+})
+
+test("a page killed while holding: the next page asks the node, and a node back by then takes it, Sentry nothing", async () => {
+  const storage = aStorage()
+  const first = aPair(async () => 503, undefined, undefined, (now) => keptIn(storage, NODE, 300_000, now))
+  await first.sending.send(anError("A"))
+  // 「[Opus 5.5] The first page is gone: nothing of it runs again. The next loads after the hold.」
+  const next = aPair(async () => 200, undefined, undefined, (now) => keptIn(storage, NODE, 300_000, now), 300_000)
+  await next.step()
+  expect(next.toNode).toEqual(["A"])
+  expect(next.toSentry).toEqual([])
+  expect(first.toSentry).toEqual([])
+  expect(storage.length).toBe(0)
+})
+
+test("a page killed while holding, and the node still gone: Sentry gets it once, 5 minutes after it happened", async () => {
+  const storage = aStorage()
+  const first = aPair(async () => 503, undefined, undefined, (now) => keptIn(storage, NODE, 120_000, now))
+  await first.sending.send(anError("A"))
+  // 「[Opus 5.5] The next page loads 2 minutes later, when the first has been quiet long enough to be taken.」
+  const next = aPair(async () => 503, undefined, undefined, (now) => keptIn(storage, NODE, 120_000, now), 120_000)
+  while (next.calls.length > 0 && next.toSentry.length === 0) await next.step()
+  expect(next.toSentry).toEqual(["A"])
+  expect(next.now()).toBe(300_000)
+  expect(first.toSentry).toEqual([])
+  expect(storage.length).toBe(0)
 })

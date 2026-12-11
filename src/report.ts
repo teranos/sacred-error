@@ -4,6 +4,7 @@
 
 import * as Sentry from "@sentry/browser"
 import type { SacredError, Severity } from "./error"
+import { keptIn, type Store } from "./kept"
 import { type Holding, nodeFirst, RESTART } from "./node"
 
 /** 「[Opus 5.5] How a page reports. An empty dsn reports nothing.」 */
@@ -42,7 +43,7 @@ export function report(r: Reporting): boolean {
     // 「[Opus 5.5] Deep enough that an Error leaves whole, its anchor with it.」
     normalizeDepth: 6,
     ...(node && dsn !== node
-      ? { transport: nodeFirst(r.transport ?? Sentry.makeFetchTransport, node, r.holding ?? RESTART) }
+      ? { transport: nodeFirst(r.transport ?? Sentry.makeFetchTransport, node, kept(node, r.holding ?? RESTART)) }
       : r.transport
         ? { transport: r.transport }
         : {}),
@@ -54,6 +55,25 @@ export function report(r: Reporting): boolean {
       : {}),
   })
   return true
+}
+
+// "sacred-error should be the main owner of what we see as an error, the way an end user would experience it."
+/**
+ * 「[Opus 5.5] A page keeps what it holds in its origin's localStorage, so a hidden tab, a closed one or a」
+ * 「[Opus 5.5] killed app does not end it: the next page goes on with it. A record no page has written for」
+ * 「[Opus 5.5] the hold is one whose page is gone. Where localStorage cannot be used, nothing is kept.」
+ */
+function kept(node: string, holding: Holding): Holding {
+  if (holding.store || holding.hold <= 0) return holding
+  let store: Store | undefined
+  try {
+    const storage = globalThis.localStorage
+    void storage.length
+    store = keptIn(storage, node, holding.hold)
+  } catch {
+    store = undefined
+  }
+  return store ? { ...holding, store } : holding
 }
 
 const LEVEL: Record<Severity, Sentry.SeverityLevel> = { info: "info", warn: "warning", error: "error", panic: "fatal" }

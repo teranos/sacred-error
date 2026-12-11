@@ -26,6 +26,8 @@ function carriesAnError(envelope: unknown): boolean {
   return items.some(([header]) => header?.type === "event")
 }
 
+import type { Store } from "./kept"
+
 // "And a lot, if not most of it is operational noise or bad handling of a node that is expected to go down frequently"
 /**
  * 「[Opus 5.5] How an error the node did not take is held. The node is asked again every retry ms, and」
@@ -40,6 +42,13 @@ export type Holding = {
   /** 「[Opus 5.5] The time now, and a call made ms from now: a test moves both.」 */
   now?: () => number
   later?: (ms: number, call: () => void) => void
+  /**
+   * 「[Opus 5.5] Where what is held is kept past the page or process holding it. With one, a flush only offers」
+   * 「[Opus 5.5] the node what is held once more and keeps the rest: what is held goes to Sentry by its age」
+   * 「[Opus 5.5] alone, from here or from the next to load it. With none, a flush sends Sentry what the node」
+   * 「[Opus 5.5] refuses, as nothing would be left holding it.」
+   */
+  store?: Store
 }
 
 /**
@@ -72,6 +81,14 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
     let waiting = false
     /** 「[Opus 5.5] What the node took after its answer was no longer waited for: it is not sent again, to either.」 */
     const tookLate = new WeakSet<object>()
+    const store = holding.store
+
+    /** 「[Opus 5.5] Writes what is held to the store, and lets go of what another took from it.」 */
+    const keep = () => {
+      if (!store) return
+      const own = store.save(held)
+      if (own.length !== held.length) held.splice(0, held.length, ...(own as typeof held))
+    }
 
     // 「[Opus 5.5] A node that does not answer would hold every ask, and with it the hold, open. It has」
     // 「[Opus 5.5] holding.answer ms; after that it did not take it, and what it still takes later is kept in」
@@ -139,6 +156,7 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
 
     const askingAgain = async () => {
       try {
+        keep()
         // 「[Opus 5.5] Oldest first; the first the node does not take ends this round.」
         for (const one of held.filter((one) => tookLate.has(one.envelope as object))) takeOff(one)
         for (let first = held[0]; first !== undefined; first = held[0]) {
@@ -149,6 +167,28 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
         for (const one of held.filter((one) => one.since <= late)) if (takeOff(one)) await toSentry(one.envelope)
       } finally {
         asking = false
+        keep()
+        askLater()
+      }
+    }
+
+    // 「[Opus 5.5] What an earlier page or process held and did not hand over is held here, from when it happened.」
+    if (store) {
+      held.push(...(store.load() as typeof held))
+      keep()
+      askLater()
+    }
+
+    /** 「[Opus 5.5] A flush with a store: the node is offered what is held once more, as a round, and what it」
+     * 「[Opus 5.5] does not take stays held and kept.」 */
+    const offering = async () => {
+      try {
+        for (const one of [...held]) {
+          if (tookLate.has(one.envelope as object) || (await taken(one.envelope))) takeOff(one)
+        }
+      } finally {
+        asking = false
+        keep()
         askLater()
       }
     }
@@ -161,6 +201,7 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
           if (held.length === 0 && (await taken(envelope))) return { statusCode: 200 }
           if (holding.hold <= 0) return sentry.send(envelope)
           held.push({ envelope, since: now() })
+          keep()
           askLater()
           return {}
         })()
@@ -171,8 +212,9 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
         )
         return first
       },
-      // 「[Opus 5.5] A flush comes before the page or process may end: the node is asked once more for what is」
-      // 「[Opus 5.5] held, first sends still asking included, and Sentry gets now what it does not take.」
+      // 「[Opus 5.5] A flush comes before the page or process may end, and when a tab is hidden: the node is」
+      // 「[Opus 5.5] asked once more for what is held, first sends still asking included. With a store, what it」
+      // 「[Opus 5.5] does not take is kept; without one, Sentry gets it now.」
       // 「[Opus 5.5] All within timeout: a node that does not answer does not hold the flush past it. What is」
       // 「[Opus 5.5] still being handed over then goes on, unwaited, and the flush says it did not all leave.」
       flush: async (timeout?: number) => {
@@ -185,6 +227,12 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
           // 「[Opus 5.5] A round begun while this waited is waited for too. Nothing runs between this and the」
           // 「[Opus 5.5] splice below, so no round is asking what the flush takes.」
           while (asking) await round.catch(() => {})
+          if (store) {
+            asking = true
+            round = offering()
+            await round
+            return true
+          }
           for (const one of held.splice(0)) {
             if (tookLate.has(one.envelope as object)) continue
             if (!(await taken(one.envelope))) await toSentry(one.envelope)
