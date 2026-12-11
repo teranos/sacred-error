@@ -374,9 +374,15 @@ final class ARestartIsWaitedOut: XCTestCase {
         let other = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://b.example", sender: "island"))))
         let atA = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://c.example/a", sender: "island"))))
         let atB = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://c.example/b", sender: "island"))))
-        XCTAssertEqual(one.lastPathComponent, "held-island-a.example_8443_ix_sentry_api_1_envelope_.json")
+        let nested = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://c.example/a/b", sender: "island"))))
+        let joined = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://c.example/a_b", sender: "island"))))
+        let plain = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("http://c.example/a", sender: "island"))))
+        XCTAssertEqual(
+            one.lastPathComponent, "held-island-https_3A_2F_2Fa.example_3A8443_2Fix_2Fsentry_2Fapi_2F1_2Fenvelope_2F.json")
         XCTAssertNotEqual(one, other)
         XCTAssertNotEqual(atA, atB, "two nodes on one host share a file")
+        XCTAssertNotEqual(nested, joined, "/a/b and /a_b share a file")
+        XCTAssertNotEqual(atA, plain, "https and http share a file")
     }
 
     func testStartTakesAHoldingAndOfZeroSentryGetsARefusalAtOnce() {

@@ -156,9 +156,18 @@ public enum Report {
         guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return nil
         }
-        // 「[Opus 5.5] Host, port and path: two nodes on one host, at /a and /b, are two files.」
-        let named = (at.host ?? "") + (at.port.map { ":\($0)" } ?? "") + at.path
-        let node = String(named.map { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" ? $0 : "_" })
+        // 「[Opus 5.5] Scheme, host, port and path, each byte that is not a letter, digit, . or - written as _ and its」
+        // 「[Opus 5.5] hex: two nodes never share a name, /a/b and /a_b included.」
+        let named = "\(at.scheme ?? "")://\(at.host ?? "")\(at.port.map { ":\($0)" } ?? "")\(at.path)"
+        let node = named.utf8.map { byte -> String in
+            switch byte {
+            case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+                UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "."), UInt8(ascii: "-"):
+                return String(UnicodeScalar(byte))
+            default:
+                return String(format: "_%02X", byte)
+            }
+        }.joined()
         return support.appendingPathComponent("sacred-error", isDirectory: true)
             .appendingPathComponent("held-\(sender)-\(node).json")
     }
