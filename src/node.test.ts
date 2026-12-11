@@ -13,7 +13,11 @@ const NODE = (() => {
   return at.href
 })()
 
-function aPair(node: (title: string) => Promise<number>, sentry: (title: string) => Promise<number> = async () => 200) {
+function aPair(
+  node: (title: string) => Promise<number>,
+  sentry: (title: string) => Promise<number> = async () => 200,
+  answer?: number,
+) {
   const toNode: string[] = []
   const toSentry: string[] = []
   const calls: Array<() => void> = []
@@ -32,6 +36,7 @@ function aPair(node: (title: string) => Promise<number>, sentry: (title: string)
   const sending = nodeFirst(make, NODE, {
     retry: 15_000,
     hold: 300_000,
+    answer,
     now: () => clock,
     later: (ms, call) =>
       void calls.push(() => {
@@ -126,4 +131,29 @@ test("a flush keeps to its timeout when the node does not answer, and says it di
   const started = Date.now()
   expect(await sending.flush(100)).toBe(false)
   expect(Date.now() - started).toBeLessThan(1000)
+})
+
+// 「[Opus 5.5] CodeRabbit on QNTX-Web #164: "If the node connection remains pending beyond five minutes, reachable Sentry still receives no Error."」
+test("a node that never answers does not hold the hold open: Sentry gets the Error once it is 5 minutes old", async () => {
+  const { sending, toNode, toSentry, calls, step } = aPair(() => new Promise<number>(() => {}), undefined, 5)
+  await sending.send(anError("A"))
+  while (calls.length > 0 && toSentry.length === 0) await step()
+  expect(toSentry).toEqual(["A"])
+  expect(toNode.length).toBe(21)
+})
+
+test("what the node takes after it was no longer waited for is neither asked again nor sent to Sentry", async () => {
+  let answer: (status: number) => void = () => {}
+  const { sending, toNode, toSentry, calls, step, settle } = aPair(
+    () => (toNode.length === 1 ? new Promise((r) => (answer = r)) : Promise.resolve(503)),
+    undefined,
+    5,
+  )
+  await sending.send(anError("A"))
+  answer(200)
+  await settle()
+  while (calls.length > 0) await step()
+  expect(await sending.flush()).toBe(true)
+  expect(toNode).toEqual(["A"])
+  expect(toSentry).toEqual([])
 })

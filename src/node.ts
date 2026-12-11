@@ -35,6 +35,8 @@ function carriesAnError(envelope: unknown): boolean {
 export type Holding = {
   retry: number
   hold: number
+  /** 「[Opus 5.5] How long the node has to answer an ask: one it has not answered by then did not take it. 10 s if not said.」 */
+  answer?: number
   /** 「[Opus 5.5] The time now, and a call made ms from now: a test moves both.」 */
   now?: () => number
   later?: (ms: number, call: () => void) => void
@@ -68,16 +70,36 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
     const sending = new Set<Promise<unknown>>()
     let asking = false
     let waiting = false
+    /** 「[Opus 5.5] What the node took after its answer was no longer waited for: it is not sent again, to either.」 */
+    const tookLate = new WeakSet<object>()
 
-    const taken = async (envelope: E): Promise<boolean> => {
-      try {
-        const answered = await toNode.send(envelope)
-        return answered.statusCode !== undefined && answered.statusCode >= 200 && answered.statusCode < 300
-      } catch {
-        // 「[Opus 5.5] A node that cannot be reached is one that did not take it.」
-        return false
-      }
-    }
+    // 「[Opus 5.5] A node that does not answer would hold every ask, and with it the hold, open. It has」
+    // 「[Opus 5.5] holding.answer ms; after that it did not take it, and what it still takes later is kept in」
+    // 「[Opus 5.5] tookLate, so it is neither asked again nor sent to Sentry. A Sentry SDK's transport takes」
+    // 「[Opus 5.5] no signal to stop a send, so the ask is not stopped: when it is taken after Sentry was」
+    // 「[Opus 5.5] already sent it, both have it.」
+    const taken = (envelope: E): Promise<boolean> =>
+      new Promise((answered) => {
+        let waited = true
+        const timer = setTimeout(() => {
+          waited = false
+          answered(false)
+        }, holding.answer ?? 10_000)
+        const took = async () => {
+          try {
+            const sent = await toNode.send(envelope)
+            return sent.statusCode !== undefined && sent.statusCode >= 200 && sent.statusCode < 300
+          } catch {
+            // 「[Opus 5.5] A node that cannot be reached is one that did not take it.」
+            return false
+          }
+        }
+        void took().then((yes) => {
+          clearTimeout(timer)
+          if (waited) answered(yes)
+          else if (yes) tookLate.add(envelope as object)
+        })
+      })
 
     /** 「[Opus 5.5] Takes off held the one that was asked, wherever a flush has left it, and says if it was there.」 */
     const takeOff = (one: { envelope: E; since: number }): boolean => {
@@ -90,6 +112,7 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
     // 「[Opus 5.5] Sentry not taking one does not stop what is held from being asked again. That one is lost, as」
     // 「[Opus 5.5] any send Sentry refuses is.」
     const toSentry = async (envelope: E): Promise<void> => {
+      if (tookLate.has(envelope as object)) return
       try {
         await sentry.send(envelope)
       } catch {}
@@ -107,6 +130,7 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
       asking = true
       try {
         // 「[Opus 5.5] Oldest first; the first the node does not take ends this round.」
+        for (const one of held.filter((one) => tookLate.has(one.envelope as object))) takeOff(one)
         for (let first = held[0]; first !== undefined; first = held[0]) {
           if (!(await taken(first.envelope))) break
           takeOff(first)
@@ -145,7 +169,10 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
         const started = Date.now()
         const handing = (async () => {
           await Promise.allSettled([...sending])
-          for (const one of held.splice(0)) if (!(await taken(one.envelope))) await toSentry(one.envelope)
+          for (const one of held.splice(0)) {
+            if (tookLate.has(one.envelope as object)) continue
+            if (!(await taken(one.envelope))) await toSentry(one.envelope)
+          }
           return true
         })()
         let timer: ReturnType<typeof setTimeout> | undefined
