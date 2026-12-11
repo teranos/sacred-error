@@ -94,7 +94,7 @@ final class ARestartIsWaitedOut: XCTestCase {
     private var saved: (
         asking: (URLRequest, @escaping (Bool) -> Void) -> Void, toSentry: (SacredError, @escaping () -> Void) -> Void,
         holding: Report.Holding, now: () -> Date, later: (TimeInterval, @escaping () -> Void) -> Void,
-        keepingIn: (String) -> URL?
+        keepingIn: (String, URL) -> URL?
     )!
     private var file: URL?
     private var clock = Date(timeIntervalSince1970: 0)
@@ -105,7 +105,7 @@ final class ARestartIsWaitedOut: XCTestCase {
     override func setUp() {
         saved = (Report.asking, Report.toSentry, Report.holding, Report.now, Report.later, Report.keepingIn)
         Report.ended()
-        Report.keepingIn = { [unowned self] _ in self.file }
+        Report.keepingIn = { [unowned self] _, _ in self.file }
         Report.holding = .restart
         Report.now = { [unowned self] in self.clock }
         Report.later = { [unowned self] after, call in
@@ -210,24 +210,24 @@ final class ARestartIsWaitedOut: XCTestCase {
 
     // 「[Opus 5.5] CodeRabbit on #26: "If the wait at Line 230 times out, flush still takes the held error and asks」
     // 「[Opus 5.5] again while the retry is pending."」
+    // 「[Opus 5.5] CodeRabbit on #26: the flush is to return before the retry is answered, which is held until it」
+    // 「[Opus 5.5] has; a flush that waited past its timeout would not return, and the test's own wait ends it.」
     func testAFlushThatRunsOutOfTimeLeavesWhatARetryIsAskingToThatRetry() {
-        let answered = expectation(description: "the retry was answered")
+        var reply: ((Bool) -> Void)?
         Report.asking = { [unowned self] request, answer in
             self.asked.append(request)
-            if self.asked.count == 2 {
-                DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
-                    answer(true)
-                    answered.fulfill()
-                }
-            } else {
-                answer(false)
-            }
+            if self.asked.count == 2 { reply = answer } else { answer(false) }
         }
         Report.send(aFailure()) {}
         laters.removeFirst()()
-        Report.flush(timeout: 0.1)
+        let flushed = expectation(description: "the flush returned with the retry unanswered")
+        DispatchQueue.global().async {
+            Report.flush(timeout: 0.1)
+            flushed.fulfill()
+        }
+        wait(for: [flushed], timeout: 5)
         XCTAssertEqual(asked.count, 2, "what the retry was asking was asked again")
-        wait(for: [answered], timeout: 5)
+        reply?(true)
         XCTAssertEqual(sentried, [], "what the node took was sent to Sentry")
         waitOut()
     }
@@ -277,6 +277,74 @@ final class ARestartIsWaitedOut: XCTestCase {
         waitOut()
         XCTAssertEqual(sentried, ["the node did not answer"])
         XCTAssertEqual(clock.timeIntervalSince1970, 300, "not sent at 5 minutes from when it happened")
+    }
+
+    // 「[Opus 5.5] CodeRabbit on #26: a file that cannot be written was taken as kept, and a flush left the Error」
+    // 「[Opus 5.5] in memory only. What the file does not have leaves for Sentry, as without one.」
+    func testAFlushWhoseFileCannotBeWrittenSendsSentryWhatTheNodeRefuses() throws {
+        let ordinary = FileManager.default.temporaryDirectory.appendingPathComponent("ordinary-\(UUID().uuidString)")
+        try Data().write(to: ordinary)
+        defer { try? FileManager.default.removeItem(at: ordinary) }
+        file = ordinary.appendingPathComponent("held.json")
+        Report.ended()
+        Report.start(node: "https://laye.ground.institute", sender: "island", dsn: nil, release: "island@1")
+        aNode(downFor: 360)
+        Report.send(aFailure()) {}
+        Report.flush(timeout: 1)
+        XCTAssertEqual(asked.count, 2, "the node was not offered it once more")
+        XCTAssertEqual(sentried, ["the node did not answer"], "what was not kept was lost")
+    }
+
+    // 「[Opus 5.5] CodeRabbit on #26: a second flush while the first's offer is unanswered offered it again.」
+    func testASecondFlushDoesNotOfferWhatTheFirstIsStillOffering() {
+        keptInAFile()
+        var reply: ((Bool) -> Void)?
+        Report.asking = { [unowned self] request, answer in
+            self.asked.append(request)
+            if self.asked.count == 2 { reply = answer } else { answer(false) }
+        }
+        Report.send(aFailure()) {}
+        Report.flush(timeout: 0.1)
+        Report.flush(timeout: 0.1)
+        XCTAssertEqual(asked.count, 2, "offered twice")
+        reply?(false)
+        XCTAssertEqual(sentried, [])
+    }
+
+    // 「[Opus 5.5] CodeRabbit on #26: what a later process took up had no begin, and Sentry was not started for it.」
+    func testWhatALaterProcessTakesUpStartsSentryWithTheBeginOfTheLastErrorSent() {
+        keptInAFile()
+        aNode(downFor: 3600)
+        Report.send(aFailure()) {}
+        aLaterProcess(after: 120)
+        var begun = 0
+        Report.toSentry = { [unowned self] error, begin in
+            begin()
+            self.sentried.append(error.title)
+        }
+        Report.send(aFailure()) { begun += 1 }
+        waitOut()
+        XCTAssertEqual(sentried.count, 2)
+        XCTAssertEqual(begun, 2, "what was taken up went to Sentry without starting it")
+    }
+
+    // 「[Opus 5.5] CodeRabbit on #26: one file for each sender and node, so what was held for one node is never」
+    // 「[Opus 5.5] asked of another.」
+    func testTheFileIsNamedForTheSenderAndTheNode() throws {
+        let one = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://a.example:8443", sender: "island"))))
+        let other = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://b.example", sender: "island"))))
+        XCTAssertEqual(one.lastPathComponent, "held-island-a.example_8443.json")
+        XCTAssertNotEqual(one, other)
+    }
+
+    func testStartTakesAHoldingAndOfZeroSentryGetsARefusalAtOnce() {
+        Report.start(
+            node: "https://laye.ground.institute", sender: "island", dsn: nil, release: "island@1",
+            holding: Report.Holding(retry: 0, hold: 0))
+        aNode(downFor: 360)
+        Report.send(aFailure()) {}
+        XCTAssertEqual(sentried, ["the node did not answer"])
+        XCTAssertEqual(asked.count, 1)
     }
 
     func testAFlushAsksTheNodeOnceMoreAndSentryGetsWhatItRefuses() {

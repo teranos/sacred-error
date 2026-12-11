@@ -83,11 +83,21 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
     const tookLate = new WeakSet<object>()
     const store = holding.store
 
+    /** 「[Opus 5.5] What is held that the store could not keep: nothing past this page or process has it.」 */
+    let unkept = new Set<object>()
+
     /** 「[Opus 5.5] Writes what is held to the store, and lets go of what another took from it.」 */
     const keep = () => {
       if (!store) return
-      const own = store.save(held)
-      if (own.length !== held.length) held.splice(0, held.length, ...(own as typeof held))
+      let saved: ReturnType<typeof store.save>
+      try {
+        saved = store.save(held)
+      } catch {
+        unkept = new Set(held)
+        return
+      }
+      unkept = new Set(saved.unkept)
+      if (saved.own.length !== held.length) held.splice(0, held.length, ...(saved.own as typeof held))
     }
 
     // 「[Opus 5.5] A node that does not answer would hold every ask, and with it the hold, open. It has」
@@ -163,6 +173,8 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
           if (!(await taken(first.envelope))) break
           takeOff(first)
         }
+        // 「[Opus 5.5] A page frozen while it asked may find, now, that another took its record and sent it.」
+        keep()
         const late = now() - holding.hold
         for (const one of held.filter((one) => one.since <= late)) if (takeOff(one)) await toSentry(one.envelope)
       } finally {
@@ -173,11 +185,25 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
     }
 
     // 「[Opus 5.5] What an earlier page or process held and did not hand over is held here, from when it happened.」
-    if (store) {
-      held.push(...(store.load() as typeof held))
-      keep()
-      askLater()
+    // 「[Opus 5.5] A record still being written is looked at again once it has not been for the hold: its page」
+    // 「[Opus 5.5] may be closed by then, with this one still open.」
+    const look = () => {
+      if (!store) return
+      let loaded: ReturnType<typeof store.load>
+      try {
+        loaded = store.load()
+      } catch {
+        return
+      }
+      if (loaded.held.length > 0) {
+        held.push(...(loaded.held as typeof held))
+        held.sort((a, b) => a.since - b.since)
+        keep()
+        askLater()
+      }
+      if (loaded.next !== undefined) later(Math.max(1, loaded.next - now()), look)
     }
+    look()
 
     /** 「[Opus 5.5] A flush with a store: the node is offered what is held once more, as a round, and what it」
      * 「[Opus 5.5] does not take stays held and kept.」 */
@@ -231,6 +257,9 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
             asking = true
             round = offering()
             await round
+            // 「[Opus 5.5] What the store could not keep would end with the page: it leaves now, as without one.」
+            for (const one of held.filter((one) => unkept.has(one))) if (takeOff(one)) await toSentry(one.envelope)
+            keep()
             return true
           }
           for (const one of held.splice(0)) {
@@ -240,7 +269,8 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
           return true
         })()
         handoffs.add(handing)
-        void handing.finally(() => handoffs.delete(handing))
+        const handedOver = () => void handoffs.delete(handing)
+        handing.then(handedOver, handedOver)
         let timer: ReturnType<typeof setTimeout> | undefined
         const handed =
           timeout === undefined

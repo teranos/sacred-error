@@ -55,7 +55,7 @@ function aPair(
     calls.shift()?.()
     await settle()
   }
-  return { sending, toNode, toSentry, calls, step, settle, now: () => clock }
+  return { sending, toNode, toSentry, calls, step, settle, now: () => clock, at: (ms: number) => void (clock = ms) }
 }
 
 test("a flush asks the node once more: one back before its retry takes what is held, and Sentry gets nothing", async () => {
@@ -268,4 +268,63 @@ test("a page killed while holding, and the node still gone: Sentry gets it once,
   expect(next.now()).toBe(300_000)
   expect(first.toSentry).toEqual([])
   expect(storage.length).toBe(0)
+})
+
+test("a flush with a store that is full sends Sentry what the node refuses: nothing would be left holding it", async () => {
+  const storage = aStorage()
+  const full: Keeping = {
+    ...storage,
+    setItem: () => {
+      throw new Error("QuotaExceededError")
+    },
+    key: storage.key,
+    get length() {
+      return storage.length
+    },
+  }
+  const { sending, toNode, toSentry } = aPair(async () => 503, undefined, undefined, (now) => keptIn(full, NODE, 300_000, now))
+  await sending.send(anError("A"))
+  expect(await sending.flush()).toBe(true)
+  expect(toNode).toEqual(["A", "A"])
+  expect(toSentry).toEqual(["A"])
+})
+
+test("a page that stays open takes what a page closed after it opened held, once that record is quiet for the hold", async () => {
+  const storage = aStorage()
+  const first = aPair(async () => 503, undefined, undefined, (now) => keptIn(storage, NODE, 300_000, now))
+  await first.sending.send(anError("A"))
+  // 「[Opus 5.5] The next page opens a minute later, while the first's record is fresh; the first is then gone.」
+  const next = aPair(async () => 200, undefined, undefined, (now) => keptIn(storage, NODE, 300_000, now), 60_000)
+  await next.settle()
+  expect(next.toNode).toEqual([])
+  while (next.calls.length > 0 && next.toNode.length === 0) await next.step()
+  expect(next.toNode).toEqual(["A"])
+  expect(next.toSentry).toEqual([])
+  expect(storage.length).toBe(0)
+})
+
+test("a page frozen while it asks, whose record another took meanwhile, does not send that one to Sentry too", async () => {
+  const storage = aStorage()
+  let answer: (status: number) => void = () => {}
+  let asks = 0
+  const first = aPair(
+    () => (++asks === 2 ? new Promise((r) => (answer = r)) : Promise.resolve(503)),
+    undefined,
+    600_000,
+    (now) => keptIn(storage, NODE, 300_000, now),
+  )
+  await first.sending.send(anError("A"))
+  // 「[Opus 5.5] Its retry asks, and the page freezes there: the ask is not answered.」
+  void first.step()
+  await first.settle()
+  expect(asks).toBe(2)
+  // 「[Opus 5.5] Its record was last written at 15 s; the next page opens once that is 5 minutes old, and takes it.」
+  const next = aPair(async () => 503, undefined, undefined, (now) => keptIn(storage, NODE, 300_000, now), 400_000)
+  await next.step()
+  expect(next.toNode).toEqual(["A"])
+  // 「[Opus 5.5] The first wakes past the hold, and its ask is refused.」
+  first.at(400_000)
+  answer(503)
+  await first.settle()
+  expect(first.toSentry).toEqual([])
 })

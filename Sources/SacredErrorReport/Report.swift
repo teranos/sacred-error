@@ -34,11 +34,16 @@ public enum Report {
     /// 「[Opus 5.5] Starts the client, once, on the main thread: one started on another thread starts later,」
     /// 「[Opus 5.5] and what is sent before then is lost. With no DSN nothing starts, and a later start may.」
     /// 「[Opus 5.5] node is the node that keeps every Error: they go there first, and to the DSN when the node」
-    /// 「[Opus 5.5] does not take them. sender is who they are kept under there.」
-    public static func start(node: String? = nil, sender: String = "app", dsn: String?, release: String, tags said: [String: String] = [:]) {
+    /// 「[Opus 5.5] does not take them. sender is who they are kept under there. holding is how one the node」
+    /// 「[Opus 5.5] refused waits for it; none said, a restart's length.」
+    public static func start(
+        node: String? = nil, sender: String = "app", dsn: String?, release: String, tags said: [String: String] = [:],
+        holding waits: Holding? = nil
+    ) {
+        if let waits { holding = waits }
         if let node, let at = errorsAt(node, sender: sender) {
             nodeAt = at
-            load(keepingIn(sender))
+            load(keepingIn(sender, at))
         }
         guard let dsn, !dsn.isEmpty else { return }
         onMain {
@@ -77,6 +82,7 @@ public enum Report {
         let asked = request(at, envelope)
         let waiting = Held(asked: asked, error: error, begin: begin, since: now())
         lock.lock()
+        beginning = begin
         if !held.isEmpty {
             // 「[Opus 5.5] The node did not take the last one: this waits behind it, oldest first.」
             held.append(waiting)
@@ -142,13 +148,16 @@ public enum Report {
         let envelope: Data
         let since: Date
     }
-    /// 「[Opus 5.5] The file what sender holds is kept in, or nil for none. A test names its own.」
-    static var keepingIn: (String) -> URL? = { sender in
+    /// 「[Opus 5.5] The file what sender holds for the node at is kept in, or nil for none: one file for each」
+    /// 「[Opus 5.5] node, so what was held for one is never asked of another. A test names its own.」
+    static var keepingIn: (String, URL) -> URL? = { sender, at in
         guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return nil
         }
+        let named = (at.host ?? "") + (at.port.map { ":\($0)" } ?? "")
+        let node = String(named.map { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" ? $0 : "_" })
         return support.appendingPathComponent("sacred-error", isDirectory: true)
-            .appendingPathComponent("held-\(sender).json")
+            .appendingPathComponent("held-\(sender)-\(node).json")
     }
     /// 「[Opus 5.5] Where what is held is kept now. Under lock.」
     private(set) static var keeping: URL?
@@ -159,12 +168,14 @@ public enum Report {
         held = []
         retrying = false
         askingNow = nil
-        offering = 0
+        offered = []
+        unkept = []
+        beginning = {}
         keeping = nil
         lock.unlock()
     }
 
-    /// 「[Opus 5.5] Writes what is held. Under lock.」
+    /// 「[Opus 5.5] Writes what is held, and notes in unkept what is not in the file. Under lock.」
     private static func keep() {
         guard let keeping else { return }
         let kept = held.compactMap { one in
@@ -172,16 +183,26 @@ public enum Report {
         }
         do {
             if kept.isEmpty {
-                try? FileManager.default.removeItem(at: keeping)
+                if FileManager.default.fileExists(atPath: keeping.path) {
+                    try FileManager.default.removeItem(at: keeping)
+                }
             } else {
                 try FileManager.default.createDirectory(
                     at: keeping.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try JSONEncoder().encode(kept).write(to: keeping, options: .atomic)
             }
+            unkept = Set(held.map(\.one)).subtracting(kept.map(\.one))
         } catch {
-            // 「[Opus 5.5] A file that cannot be written: what is held stays held in the process, as before.」
+            // 「[Opus 5.5] A file that cannot be written: nothing held is past this process.」
+            unkept = Set(held.map(\.one))
         }
     }
+    /// 「[Opus 5.5] What is held that the file does not have: a flush sends Sentry what of it the node refuses.」
+    /// 「[Opus 5.5] Under lock.」
+    private static var unkept: Set<UUID> = []
+    /// 「[Opus 5.5] The begin of the last Error sent: what was taken up from an earlier process has none of its」
+    /// 「[Opus 5.5] own, and starts Sentry with this. Under lock.」
+    private static var beginning: () -> Void = {}
 
     /// 「[Opus 5.5] Takes up what an earlier process kept, from when it happened, and asks the node for it.」
     private static func load(_ file: URL?) {
@@ -196,7 +217,13 @@ public enum Report {
         let known = Set(held.map(\.one))
         if let at = node {
             for one in kept where !known.contains(one.one) {
-                held.append(Held(one: one.one, asked: request(at, one.envelope), error: one.error, begin: {}, since: one.since))
+                let begin = {
+                    lock.lock()
+                    let latest = beginning
+                    lock.unlock()
+                    latest()
+                }
+                held.append(Held(one: one.one, asked: request(at, one.envelope), error: one.error, begin: begin, since: one.since))
             }
         }
         held.sort { $0.since < $1.since }
@@ -211,8 +238,9 @@ public enum Report {
     private static var retrying = false
     /// 「[Opus 5.5] The held one a retry is asking the node now. A flush leaves it to that ask. Under lock.」
     private static var askingNow: UUID?
-    /// 「[Opus 5.5] Asks a flush has made and not yet had answered: a retry waits for them. Under lock.」
-    private static var offering = 0
+    /// 「[Opus 5.5] What a flush has offered the node and not yet had answered: a retry waits for them, and a」
+    /// 「[Opus 5.5] later flush does not offer them again. Under lock.」
+    private static var offered: Set<UUID> = []
 
     private static func refused(_ waiting: Held) {
         if holding.hold <= 0 {
@@ -237,7 +265,7 @@ public enum Report {
             lock.unlock()
             return
         }
-        if offering > 0 {
+        if !offered.isEmpty {
             // 「[Opus 5.5] A flush is asking the node for what is held: this asks after retry, not beside it.」
             lock.unlock()
             later(holding.retry, askAgain)
@@ -329,9 +357,16 @@ public enum Report {
         // 「[Opus 5.5] so taken below.」
         _ = posting.wait(timeout: until)
         lock.lock()
-        let waited = held.filter { $0.one != askingNow }
+        // 「[Opus 5.5] Taken, and marked offered, under one lock: what a retry or an earlier flush is asking now」
+        // 「[Opus 5.5] is left to it.」
+        let waited = held.filter { $0.one != askingNow && !offered.contains($0.one) }
         let kept = keeping != nil
-        if kept { offering += waited.count } else { held.removeAll { $0.one != askingNow } }
+        if kept {
+            offered.formUnion(waited.map(\.one))
+        } else {
+            let taking = Set(waited.map(\.one))
+            held.removeAll { taking.contains($0.one) }
+        }
         lock.unlock()
         for waiting in waited {
             posting.enter()
@@ -341,14 +376,18 @@ public enum Report {
                     if !took { toSentry(waiting.error, waiting.begin) }
                     return
                 }
-                // 「[Opus 5.5] Kept: what the node takes leaves what is held, and what it refuses stays.」
+                // 「[Opus 5.5] Kept: what the node takes leaves what is held, and what it refuses stays, written once」
+                // 「[Opus 5.5] more. What the file still does not have would end with the process: Sentry gets it now.」
                 lock.lock()
-                offering -= 1
-                if took {
+                offered.remove(waiting.one)
+                if !took { keep() }
+                let lost = !took && unkept.contains(waiting.one)
+                if took || lost {
                     held.removeAll { $0.one == waiting.one }
                     keep()
                 }
                 lock.unlock()
+                if lost { toSentry(waiting.error, waiting.begin) }
             }
         }
         _ = posting.wait(timeout: until)

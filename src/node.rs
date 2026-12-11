@@ -52,18 +52,25 @@ struct Held {
 // "sacred-error should be the main owner of what we see as an error, the way an end user would experience it."
 // 「[Opus 5.5] What is held, kept in a file: for each, a line of when it happened in ms since the epoch and」
 // 「[Opus 5.5] the envelope's length, then the envelope as it is sent.」
-fn keep(state: &State) {
+fn keep(state: &mut State) {
     let Some(file) = &state.keep_in else {
         return;
     };
-    if state.held.is_empty() {
-        let _ = std::fs::remove_file(file);
-        return;
+    state.unkept = !written(file, &state.held);
+}
+
+/// 「[Opus 5.5] Whether everything held is in file now: a write that failed, or one envelope that could not」
+/// 「[Opus 5.5] be written, leaves what is held unkept.」
+fn written(file: &PathBuf, held: &VecDeque<Held>) -> bool {
+    if held.is_empty() {
+        return std::fs::remove_file(file).is_ok() || !file.exists();
     }
     let mut kept = Vec::new();
-    for held in &state.held {
+    let mut whole_of_each = true;
+    for held in held {
         let mut whole = Vec::new();
         if held.envelope.to_writer(&mut whole).is_err() {
+            whole_of_each = false;
             continue;
         }
         let ms = held
@@ -77,11 +84,16 @@ fn keep(state: &State) {
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    // 「[Opus 5.5] Written beside and moved over, so a process ended mid-write leaves the last whole file.」
-    let beside = file.with_extension("writing");
-    if std::fs::write(&beside, kept).is_ok() {
-        let _ = std::fs::rename(&beside, file);
+    // 「[Opus 5.5] Written beside and moved over, so a process ended mid-write leaves the last whole file. The」
+    // 「[Opus 5.5] name beside is the whole name and more, so it is never the file itself.」
+    let mut beside = file.as_os_str().to_owned();
+    beside.push(format!(".{}.writing", std::process::id()));
+    let beside = PathBuf::from(beside);
+    let moved = std::fs::write(&beside, kept).is_ok() && std::fs::rename(&beside, file).is_ok();
+    if !moved {
+        let _ = std::fs::remove_file(&beside);
     }
+    moved && whole_of_each
 }
 
 /// 「[Opus 5.5] What an earlier process kept, from when it happened, oldest first.」
@@ -132,6 +144,15 @@ struct State {
     release: bool,
     life: Life,
     keep_in: Option<PathBuf>,
+    /// 「[Opus 5.5] The last write of `keep_in` did not keep all that is held: nothing past this process has it.」
+    unkept: bool,
+}
+
+impl State {
+    /// 「[Opus 5.5] What is held is in a file a later process loads.」
+    fn kept(&self) -> bool {
+        self.keep_in.is_some() && !self.unkept
+    }
 }
 
 /// 「[Opus 5.5] Whether more is taken, and whether the thread that asks the node is still there to wait for.」
@@ -209,9 +230,7 @@ impl ToNode {
         let until = Instant::now() + timeout;
         let mut state = lock(&self.shared);
         while state.life != Life::Ended
-            && ((state.keep_in.is_none() && !state.held.is_empty())
-                || state.asking
-                || state.release)
+            && ((!state.kept() && !state.held.is_empty()) || state.asking || state.release)
         {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -256,18 +275,17 @@ fn asks(
         // 「[Opus 5.5] at once.」
         if state.release && (state.refused.is_some() || state.held.is_empty()) {
             // 「[Opus 5.5] With a file, what the node refused stays held and kept: the age alone sends it to Sentry.」
-            if state.keep_in.is_none() {
+            // 「[Opus 5.5] What the file could not keep would end with the process: it leaves now, as without one.」
+            if !state.kept() {
                 while let Some(held) = state.held.pop_front() {
                     sentry.send_envelope(held.envelope);
                 }
+                keep(&mut state);
             }
             state.release = false;
             shared.1.notify_all();
         }
-        if state.life != Life::Open
-            && (state.held.is_empty() || state.keep_in.is_some())
-            && !state.release
-        {
+        if state.life != Life::Open && (state.held.is_empty() || state.kept()) && !state.release {
             return;
         }
         // 「[Opus 5.5] Only what the node refused waits out the hold: one not yet asked is asked first. A refusal」
@@ -279,7 +297,7 @@ fn asks(
             if let Some(held) = state.held.pop_front() {
                 sentry.send_envelope(held.envelope);
             }
-            keep(&state);
+            keep(&mut state);
             shared.1.notify_all();
         }
         let due = state
@@ -298,9 +316,10 @@ fn asks(
             if took {
                 state.held.pop_front();
                 state.refused = None;
-                keep(&state);
+                keep(&mut state);
             } else if holding.hold.is_zero() {
                 state.held.pop_front();
+                keep(&mut state);
                 sentry.send_envelope(envelope);
             } else {
                 state.refused = Some(Instant::now());
@@ -345,7 +364,7 @@ impl Transport for ToNode {
             since: Instant::now(),
             at: SystemTime::now(),
         });
-        keep(&state);
+        keep(&mut state);
         drop(state);
         self.shared.1.notify_all();
     }

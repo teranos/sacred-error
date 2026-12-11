@@ -542,6 +542,50 @@ mod tests {
         let _ = std::fs::remove_file(&file);
     }
 
+    // 「[Opus 5.5] CodeRabbit on #26: keep_in under an ordinary file cannot be written, and close said it closed」
+    // 「[Opus 5.5] with the Error in memory only. What a file could not keep leaves for Sentry, as without one.」
+    #[test]
+    fn a_close_whose_file_cannot_be_written_sends_sentry_what_the_node_refuses() {
+        let _one = ONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ordinary = a_file();
+        std::fs::write(&ordinary, b"").expect("an ordinary file");
+        let (at_node, at_sentry) = a_process(
+            503,
+            RESTART,
+            &ordinary.join("held.kept"),
+            true,
+            Duration::from_millis(200),
+        );
+        assert_eq!(at_node, 2, "the node was not asked once more");
+        assert_eq!(at_sentry, 1, "what was not kept was lost");
+        let _ = std::fs::remove_file(&ordinary);
+    }
+
+    // 「[Opus 5.5] CodeRabbit on #26: a file named .writing was its own place to write, and with a hold of 0 what」
+    // 「[Opus 5.5] the node refused stayed in the file after Sentry got it, so a later process sent it again.」
+    #[test]
+    fn a_hold_of_zero_with_a_file_named_writing_leaves_nothing_for_a_later_process() {
+        let _one = ONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let file = a_file().with_extension("writing");
+        let zero = Holding {
+            retry: Duration::ZERO,
+            hold: Duration::ZERO,
+        };
+        let (at_node, at_sentry) = a_process(503, zero, &file, true, Duration::from_millis(200));
+        assert_eq!((at_node, at_sentry), (1, 1));
+        assert!(!file.exists(), "what Sentry got is still kept");
+        let (at_node, at_sentry) = a_process(503, zero, &file, false, Duration::from_millis(200));
+        assert_eq!(
+            (at_node, at_sentry),
+            (0, 0),
+            "a later process sent it again"
+        );
+    }
+
     #[test]
     fn a_later_process_takes_up_what_was_kept_and_a_node_back_by_then_takes_it() {
         let _one = ONE

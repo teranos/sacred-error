@@ -8,10 +8,19 @@
 /** 「[Opus 5.5] One held: what leaves, and when it happened, in ms since the epoch.」 */
 export type Stored = { envelope: unknown; since: number }
 
-/** 「[Opus 5.5] Where what is held is kept. save says which of what it was given are still this page's own.」 */
+/**
+ * 「[Opus 5.5] What load takes over, oldest first, and when it is next worth looking: the time the first record」
+ * 「[Opus 5.5] it left, one another page still writes, has not been written for stale ms.」
+ */
+export type Loaded = { held: Stored[]; next?: number }
+
+/** 「[Opus 5.5] Which of what save was given are still this page's own, and which of those it could not keep.」 */
+export type Saved = { own: Stored[]; unkept: Stored[] }
+
+/** 「[Opus 5.5] Where what is held is kept.」 */
 export type Store = {
-  load(): Stored[]
-  save(held: Stored[]): Stored[]
+  load(): Loaded
+  save(held: Stored[]): Saved
 }
 
 /** 「[Opus 5.5] What of the page's storage is used: localStorage has it.」 */
@@ -21,14 +30,34 @@ type Record_ = { node: string; at: number; held: Stored[] }
 
 const PREFIX = "sacred-error:held:"
 
-/** 「[Opus 5.5] An envelope that is plain JSON is kept; one with bytes in it, an attachment, is held only in the page.」 */
+/**
+ * 「[Opus 5.5] An envelope that is plain JSON is kept; one with bytes in it, an attachment, or one JSON cannot」
+ * 「[Opus 5.5] write, is held only in the page.」
+ */
 function plain(envelope: unknown): boolean {
   let bytes = false
-  JSON.stringify(envelope, (_, value) => {
-    if (value instanceof Uint8Array || value instanceof ArrayBuffer) bytes = true
-    return value
-  })
+  try {
+    JSON.stringify(envelope, (_, value) => {
+      if (value instanceof Uint8Array || value instanceof ArrayBuffer) bytes = true
+      return value
+    })
+  } catch {
+    return false
+  }
   return !bytes
+}
+
+/** 「[Opus 5.5] A record as one was written: anything else under the prefix is left where it is.」 */
+function aRecord(said: unknown): said is Record_ {
+  if (typeof said !== "object" || said === null) return false
+  const { node, at, held } = said as Partial<Record_>
+  return (
+    typeof node === "string" &&
+    typeof at === "number" &&
+    Number.isFinite(at) &&
+    Array.isArray(held) &&
+    held.every((one) => typeof one === "object" && one !== null && typeof one.since === "number" && Number.isFinite(one.since))
+  )
 }
 
 /**
@@ -42,12 +71,16 @@ export function keptIn(storage: Keeping, node: string, stale: number, now: () =>
   /** 「[Opus 5.5] What was last written under mine: what another page has, if it took mine.」 */
   let written = new Set<Stored>()
 
-  const read = (key: string): Record_ | undefined => {
+  // 「[Opus 5.5] "absent" only when storage said there is nothing under key; a read that failed, or a record」
+  // 「[Opus 5.5] that is not one, is "unread", and nothing is taken or let go on it.」
+  const read = (key: string): Record_ | "absent" | "unread" => {
     try {
       const said = storage.getItem(key)
-      return said === null ? undefined : (JSON.parse(said) as Record_)
+      if (said === null) return "absent"
+      const record: unknown = JSON.parse(said)
+      return aRecord(record) ? record : "unread"
     } catch {
-      return undefined
+      return "unread"
     }
   }
 
@@ -61,11 +94,16 @@ export function keptIn(storage: Keeping, node: string, stale: number, now: () =>
           if (key?.startsWith(PREFIX) && key !== mine) keys.push(key)
         }
       } catch {
-        return []
+        return { held: [] }
       }
+      let next: number | undefined
       for (const key of keys) {
         const record = read(key)
-        if (record === undefined || record.node !== node || now() - record.at < stale) continue
+        if (typeof record === "string" || record.node !== node) continue
+        if (now() - record.at < stale) {
+          next = Math.min(next ?? Number.POSITIVE_INFINITY, record.at + stale)
+          continue
+        }
         try {
           storage.removeItem(key)
         } catch {
@@ -73,11 +111,11 @@ export function keptIn(storage: Keeping, node: string, stale: number, now: () =>
         }
         taken.push(...record.held)
       }
-      return taken.sort((a, b) => a.since - b.since)
+      return { held: taken.sort((a, b) => a.since - b.since), ...(next === undefined ? {} : { next }) }
     },
     save(held) {
       let own = held
-      if (written.size > 0 && read(mine) === undefined) {
+      if (written.size > 0 && read(mine) === "absent") {
         // 「[Opus 5.5] Another page took this one's record: what was in it is that page's to send now.」
         own = held.filter((one) => !written.has(one))
       }
@@ -87,9 +125,10 @@ export function keptIn(storage: Keeping, node: string, stale: number, now: () =>
         else storage.setItem(mine, JSON.stringify({ node, at: now(), held: keeping } satisfies Record_))
         written = new Set(keeping)
       } catch {
-        // 「[Opus 5.5] Storage that is full or refused: what is held stays held in the page, as before.」
+        // 「[Opus 5.5] Storage that is full or refused: nothing of own is kept, and the page says so.」
+        return { own, unkept: own }
       }
-      return own
+      return { own, unkept: own.filter((one) => !keeping.includes(one)) }
     },
   }
 }
