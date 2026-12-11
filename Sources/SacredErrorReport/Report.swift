@@ -156,7 +156,8 @@ public enum Report {
         guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return nil
         }
-        let named = (at.host ?? "") + (at.port.map { ":\($0)" } ?? "")
+        // 「[Opus 5.5] Host, port and path: two nodes on one host, at /a and /b, are two files.」
+        let named = (at.host ?? "") + (at.port.map { ":\($0)" } ?? "") + at.path
         let node = String(named.map { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" ? $0 : "_" })
         return support.appendingPathComponent("sacred-error", isDirectory: true)
             .appendingPathComponent("held-\(sender)-\(node).json")
@@ -236,7 +237,8 @@ public enum Report {
         let ask = !held.isEmpty && !retrying
         if ask { retrying = true }
         lock.unlock()
-        if ask { later(holding.retry, askAgain) }
+        // 「[Opus 5.5] With a hold of 0 nothing waits: what was taken up is asked now, and goes to Sentry if refused.」
+        if ask { if holding.hold <= 0 { askAgain() } else { later(holding.retry, askAgain) } }
     }
     /// 「[Opus 5.5] What the node refused, oldest first, and whether it is to be asked again. Under lock.」
     private static var held: [Held] = []

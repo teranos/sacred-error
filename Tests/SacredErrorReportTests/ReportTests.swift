@@ -372,8 +372,11 @@ final class ARestartIsWaitedOut: XCTestCase {
     func testTheFileIsNamedForTheSenderAndTheNode() throws {
         let one = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://a.example:8443", sender: "island"))))
         let other = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://b.example", sender: "island"))))
-        XCTAssertEqual(one.lastPathComponent, "held-island-a.example_8443.json")
+        let atA = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://c.example/a", sender: "island"))))
+        let atB = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://c.example/b", sender: "island"))))
+        XCTAssertEqual(one.lastPathComponent, "held-island-a.example_8443_ix_sentry_api_1_envelope_.json")
         XCTAssertNotEqual(one, other)
+        XCTAssertNotEqual(atA, atB, "two nodes on one host share a file")
     }
 
     func testStartTakesAHoldingAndOfZeroSentryGetsARefusalAtOnce() {
@@ -384,6 +387,22 @@ final class ARestartIsWaitedOut: XCTestCase {
         Report.send(aFailure()) {}
         XCTAssertEqual(sentried, ["the node did not answer"])
         XCTAssertEqual(asked.count, 1)
+    }
+
+    // 「[Opus 5.5] CodeRabbit on #26: with a hold of 0 and a retry of 15, what was taken up waited 15 s to be asked.」
+    func testWithAHoldOfZeroWhatALaterProcessTakesUpIsAskedAtOnce() {
+        keptInAFile()
+        aNode(downFor: 3600)
+        Report.send(aFailure()) {}
+        Report.ended()
+        laters = []
+        clock = clock.addingTimeInterval(120)
+        Report.start(
+            node: "https://laye.ground.institute", sender: "island", dsn: nil, release: "island@1",
+            holding: Report.Holding(retry: 15, hold: 0))
+        XCTAssertEqual(asked.count, 2, "not asked at once")
+        XCTAssertEqual(sentried, ["the node did not answer"])
+        XCTAssertEqual(clock.timeIntervalSince1970, 120)
     }
 
     func testAFlushAsksTheNodeOnceMoreAndSentryGetsWhatItRefuses() {
