@@ -378,11 +378,17 @@ final class ARestartIsWaitedOut: XCTestCase {
         let joined = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://c.example/a_b", sender: "island"))))
         let plain = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("http://c.example/a", sender: "island"))))
         XCTAssertEqual(
-            one.lastPathComponent, "held-island-https_3A_2F_2Fa.example_3A8443_2Fix_2Fsentry_2Fapi_2F1_2Fenvelope.json")
+            one.lastPathComponent, "held-island-https_3a_2f_2fa.example_3a8443_2fix_2fsentry_2fapi_2f1_2fenvelope.json")
         XCTAssertNotEqual(one, other)
         XCTAssertNotEqual(atA, atB, "two nodes on one host share a file")
         XCTAssertNotEqual(nested, joined, "/a/b and /a_b share a file")
         XCTAssertNotEqual(atA, plain, "https and http share a file")
+        // 「[Opus 5.5] CodeRabbit on #26: on a disk that does not tell case apart, /a and /A were one file.」
+        let upper = try XCTUnwrap(saved.keepingIn("island", try XCTUnwrap(Report.errorsAt("https://c.example/A", sender: "island"))))
+        XCTAssertNotEqual(atA.lastPathComponent.lowercased(), upper.lastPathComponent.lowercased(), "/a and /A share a file")
+        for name in [one, other, atA, atB, nested, joined, plain, upper].map(\.lastPathComponent) {
+            XCTAssertEqual(name, name.lowercased())
+        }
     }
 
     func testStartTakesAHoldingAndOfZeroSentryGetsARefusalAtOnce() {
