@@ -65,8 +65,9 @@ public enum Report {
         }
     }
 
-    /// 「[Opus 5.5] Sends an Error whole: to the node first where there is one, and to Sentry when the node」
-    /// 「[Opus 5.5] refuses it, is not reached, or does not answer in time.」
+    /// 「[Opus 5.5] Sends an Error whole: to the node first where there is one. One the node refuses, does not」
+    /// 「[Opus 5.5] answer in time or is not reached on waits for it, as holding says, and goes to Sentry when it」
+    /// 「[Opus 5.5] stays gone.」
     public static func send(_ error: SacredError, begin: @escaping () -> Void) {
         guard let at = nodeAt, let envelope = envelope(of: event(error)) else {
             toSentry(error, begin)
@@ -76,10 +77,92 @@ public enum Report {
         asked.httpMethod = "POST"
         asked.setValue("application/x-sentry-envelope", forHTTPHeaderField: "Content-Type")
         asked.httpBody = envelope
+        let waiting = Held(asked: asked, error: error, begin: begin, since: now())
+        lock.lock()
+        if !held.isEmpty {
+            // 「[Opus 5.5] The node did not take the last one: this waits behind it, oldest first.」
+            held.append(waiting)
+            lock.unlock()
+            return
+        }
+        lock.unlock()
         posting.enter()
         asking(asked) { took in
-            if !took { toSentry(error, begin) }
+            if !took { refused(waiting) }
             posting.leave()
+        }
+    }
+
+    // "And a lot, if not most of it is operational noise or bad handling of a node that is expected to go down frequently"
+    /// 「[Opus 5.5] How long an Error the node refused waits for it: asked again every retry, and to Sentry once it」
+    /// 「[Opus 5.5] has waited hold. On 2026-12-11 the node restarted at 13:09, 13:57, 14:18, 14:31, 14:43 and 14:54」
+    /// 「[Opus 5.5] UTC, each time back within minutes, and each sent Sentry 28 to 96 events. A hold of 0 sends to」
+    /// 「[Opus 5.5] Sentry at once.」
+    public struct Holding {
+        public var retry: TimeInterval
+        public var hold: TimeInterval
+        public init(retry: TimeInterval, hold: TimeInterval) {
+            self.retry = retry
+            self.hold = hold
+        }
+        public static let restart = Holding(retry: 15, hold: 300)
+    }
+    static var holding = Holding.restart
+    /// 「[Opus 5.5] The clock and the timer, which a test steps in their place.」
+    static var now: () -> Date = Date.init
+    static var later: (TimeInterval, @escaping () -> Void) -> Void = { after, call in
+        DispatchQueue.global().asyncAfter(deadline: .now() + after, execute: call)
+    }
+
+    private struct Held {
+        let asked: URLRequest
+        let error: SacredError
+        let begin: () -> Void
+        let since: Date
+    }
+    /// 「[Opus 5.5] What the node refused, oldest first, and whether it is to be asked again. Under lock.」
+    private static var held: [Held] = []
+    private static var retrying = false
+
+    private static func refused(_ waiting: Held) {
+        if holding.hold <= 0 {
+            toSentry(waiting.error, waiting.begin)
+            return
+        }
+        lock.lock()
+        held.append(waiting)
+        let ask = !retrying
+        retrying = true
+        lock.unlock()
+        if ask { later(holding.retry, askAgain) }
+    }
+
+    /// 「[Opus 5.5] Asks the node for the oldest held, and the next while it takes them. While it refuses, what」
+    /// 「[Opus 5.5] has waited hold goes to Sentry, and the rest is asked again after retry.」
+    private static func askAgain() {
+        lock.lock()
+        guard let first = held.first else {
+            retrying = false
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        asking(first.asked) { took in
+            lock.lock()
+            if took {
+                held.removeAll { $0.error.id == first.error.id }
+                lock.unlock()
+                askAgain()
+                return
+            }
+            let due = now().addingTimeInterval(-holding.hold)
+            let gone = held.filter { $0.since <= due }
+            held.removeAll { $0.since <= due }
+            let more = !held.isEmpty
+            retrying = more
+            lock.unlock()
+            for waited in gone { toSentry(waited.error, waited.begin) }
+            if more { later(holding.retry, askAgain) }
         }
     }
 
@@ -131,8 +214,21 @@ public enum Report {
         SentrySDK.addBreadcrumb(crumb)
     }
 
-    /// 「[Opus 5.5] Waits for what is waiting to leave, what waits for the main thread among it.」
+    /// 「[Opus 5.5] Waits for what is waiting to leave, what waits for the main thread among it. What the node」
+    /// 「[Opus 5.5] refused is not held past this: the process may not come back. The node is asked once more,」
+    /// 「[Opus 5.5] and Sentry gets what it still does not take.」
     public static func flush(timeout: TimeInterval) {
+        lock.lock()
+        let waited = held
+        held = []
+        lock.unlock()
+        for waiting in waited {
+            posting.enter()
+            asking(waiting.asked) { took in
+                if !took { toSentry(waiting.error, waiting.begin) }
+                posting.leave()
+            }
+        }
         _ = posting.wait(timeout: .now() + timeout)
         if Thread.isMainThread {
             drain()

@@ -4,7 +4,7 @@
 
 import * as Sentry from "@sentry/browser"
 import type { SacredError, Severity } from "./error"
-import { nodeFirst } from "./node"
+import { type Holding, nodeFirst, RESTART } from "./node"
 
 /** 「[Opus 5.5] How a page reports. An empty dsn reports nothing.」 */
 export type Reporting = {
@@ -20,6 +20,8 @@ export type Reporting = {
   sampleTrace?: () => boolean
   /** 「[Opus 5.5] Takes the place of sending, for a test.」 */
   transport?: Sentry.BrowserOptions["transport"]
+  /** 「[Opus 5.5] How an error the node did not take waits for it: a restart's length, unless a test says.」 */
+  holding?: Holding
 }
 
 /** 「[Opus 5.5] Starts the client. It says whether anything leaves.」 */
@@ -40,7 +42,7 @@ export function report(r: Reporting): boolean {
     // 「[Opus 5.5] Deep enough that an Error leaves whole, its anchor with it.」
     normalizeDepth: 6,
     ...(node && dsn !== node
-      ? { transport: nodeFirst(r.transport ?? Sentry.makeFetchTransport, node) }
+      ? { transport: nodeFirst(r.transport ?? Sentry.makeFetchTransport, node, r.holding ?? RESTART) }
       : r.transport
         ? { transport: r.transport }
         : {}),

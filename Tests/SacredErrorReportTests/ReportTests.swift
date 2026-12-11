@@ -61,9 +61,11 @@ final class AnErrorGoesToTheNodeFirst: XCTestCase {
     func testSentryGetsItOnlyWhenTheNodeDoesNotTakeIt() throws {
         let error = Origin("island").make(
             What(severity: .error, context: Context(surface: "island", region: "press"), title: "the press failed", why: "the node is gone"))
-        let (asking, toSentry) = (Report.asking, Report.toSentry)
+        let (asking, toSentry, holding) = (Report.asking, Report.toSentry, Report.holding)
         // 「[Opus 5.5] Every test after this one sends where it did before: no node, and nothing asked for real.」
-        defer { (Report.asking, Report.toSentry, Report.nodeAt) = (asking, toSentry, nil) }
+        defer { (Report.asking, Report.toSentry, Report.nodeAt, Report.holding) = (asking, toSentry, nil, holding) }
+        // 「[Opus 5.5] Held for nothing: what the node refuses goes to Sentry at once.」
+        Report.holding = Report.Holding(retry: 0, hold: 0)
         var asked: [URLRequest] = []
         var sentried = 0
         Report.toSentry = { _, _ in sentried += 1 }
@@ -82,5 +84,93 @@ final class AnErrorGoesToTheNodeFirst: XCTestCase {
             XCTAssertTrue(body.contains("the press failed"), body)
             XCTAssertTrue(body.contains(error.id), "the Error did not go whole: \(body)")
         }
+    }
+}
+
+// "And a lot, if not most of it is operational noise or bad handling of a node that is expected to go down frequently"
+// 「[Opus 5.5] An Error the node refuses waits for it: a restart is waited out, and Sentry gets only an Error whose」
+// 「[Opus 5.5] node stays gone past the hold, once.」
+final class ARestartIsWaitedOut: XCTestCase {
+    private var saved: (
+        asking: (URLRequest, @escaping (Bool) -> Void) -> Void, toSentry: (SacredError, @escaping () -> Void) -> Void,
+        holding: Report.Holding, now: () -> Date, later: (TimeInterval, @escaping () -> Void) -> Void
+    )!
+    private var clock = Date(timeIntervalSince1970: 0)
+    private var laters: [() -> Void] = []
+    private var asked: [URLRequest] = []
+    private var sentried: [String] = []
+
+    override func setUp() {
+        saved = (Report.asking, Report.toSentry, Report.holding, Report.now, Report.later)
+        Report.holding = .restart
+        Report.now = { [unowned self] in self.clock }
+        Report.later = { [unowned self] after, call in
+            self.laters.append {
+                self.clock = self.clock.addingTimeInterval(after)
+                call()
+            }
+        }
+        Report.toSentry = { [unowned self] error, _ in self.sentried.append(error.title) }
+        Report.start(node: "https://laye.ground.institute", sender: "island", dsn: nil, release: "island@1")
+    }
+
+    override func tearDown() {
+        (Report.asking, Report.toSentry, Report.holding, Report.now, Report.later) = saved
+        Report.nodeAt = nil
+    }
+
+    /// 「[Opus 5.5] A node that takes nothing until it has been gone for downFor.」
+    private func aNode(downFor: TimeInterval) {
+        let began = clock
+        Report.asking = { [unowned self] request, answer in
+            self.asked.append(request)
+            answer(self.clock.timeIntervalSince(began) >= downFor)
+        }
+    }
+
+    private func aFailure() -> SacredError {
+        Origin("island").make(
+            What(severity: .error, context: Context(surface: "island", region: "poll"), title: "the node did not answer", why: "it restarts"))
+    }
+
+    /// 「[Opus 5.5] Steps the clock from retry to retry until nothing is to be asked again.」
+    private func waitOut() {
+        var steps = 0
+        while !laters.isEmpty {
+            laters.removeFirst()()
+            steps += 1
+            XCTAssertLessThan(steps, 100, "asked again without end")
+        }
+    }
+
+    func testANodeBackAfterTwoMinutesTakesItAndSentryGetsNothing() throws {
+        aNode(downFor: 120)
+        Report.send(aFailure()) {}
+        Report.send(aFailure()) {}
+        XCTAssertEqual(asked.count, 1, "the second was sent to a node known to be down")
+        waitOut()
+        XCTAssertEqual(sentried, [])
+        XCTAssertEqual(clock.timeIntervalSince1970, 120)
+        let last = String(decoding: try XCTUnwrap(asked.last?.httpBody), as: UTF8.self)
+        XCTAssertTrue(last.contains("the node did not answer"), last)
+        XCTAssertEqual(asked.count, 1 + 120 / 15 + 1, "asked every 15s, and both once it was back")
+    }
+
+    func testANodeGoneSixMinutesSendsEachToSentryOnce() {
+        aNode(downFor: 360)
+        Report.send(aFailure()) {}
+        waitOut()
+        XCTAssertEqual(sentried, ["the node did not answer"])
+        XCTAssertEqual(clock.timeIntervalSince1970, 300, "held past the hold")
+    }
+
+    func testAFlushAsksTheNodeOnceMoreAndSentryGetsWhatItRefuses() {
+        aNode(downFor: 360)
+        Report.send(aFailure()) {}
+        Report.flush(timeout: 1)
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertEqual(sentried, ["the node did not answer"])
+        waitOut()
+        XCTAssertEqual(sentried.count, 1, "sent to Sentry twice")
     }
 }

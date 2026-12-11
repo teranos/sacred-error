@@ -28,7 +28,27 @@ pub struct Reporting {
     pub traces: f32,
     /// 「[Opus 5.5] Takes the place of sending, for a test.」
     pub transport: Option<Arc<dyn sentry::TransportFactory>>,
+    /// 「[Opus 5.5] How an error the node did not take waits for it: [`RESTART`] when none is given.」
+    pub holding: Option<Holding>,
 }
+
+// "And a lot, if not most of it is operational noise or bad handling of a node that is expected to go down frequently"
+/// 「[Opus 5.5] How an error the node did not take is held: the node is asked again every `retry`, and」
+/// 「[Opus 5.5] Sentry gets it once the node has not taken it for `hold`. A `hold` of zero sends it to」
+/// 「[Opus 5.5] Sentry at once.」
+#[derive(Clone, Copy, Debug)]
+pub struct Holding {
+    pub retry: Duration,
+    pub hold: Duration,
+}
+
+/// 「[Opus 5.5] On 2026-12-11 the node restarted five times between 13:09 and 14:54, about 2 minutes the」
+/// 「[Opus 5.5] longest, and each restart sent 28 to 96 errors to Sentry in 5 minutes. A restart is waited」
+/// 「[Opus 5.5] out: the node is asked again every 15 seconds, for 5 minutes.」
+pub const RESTART: Holding = Holding {
+    retry: Duration::from_secs(15),
+    hold: Duration::from_mins(5),
+};
 
 /// 「[Opus 5.5] Keeps the client open; dropped, what is waiting is sent and it closes.」
 pub struct Reporter(Option<(Arc<sentry::Client>, sentry::ClientInitGuard)>);
@@ -70,7 +90,11 @@ pub fn report(r: Reporting) -> Result<Reporter, String> {
             .transport
             .take()
             .unwrap_or_else(|| Arc::new(sentry::transports::DefaultTransportFactory));
-        options.transport = Some(Arc::new(crate::node::NodeFirst { node, sentry }));
+        options.transport = Some(Arc::new(crate::node::NodeFirst {
+            node,
+            sentry,
+            holding: r.holding.unwrap_or(RESTART),
+        }));
     }
     // 「[Opus 5.5] Deprecated in name only: the tracing integration still reads it.」
     #[allow(deprecated)]
@@ -126,7 +150,7 @@ pub fn close(within: Duration) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{close, failed, report, shown, Reporting};
+    use super::{close, failed, report, shown, Holding, Reporting};
     use crate::{Origin, Severity, What};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
@@ -201,6 +225,13 @@ mod tests {
 
     /// 「[Opus 5.5] A node on this machine that answers each request with `status`, and keeps what it was sent.」
     fn a_node(status: u16) -> (String, Arc<Mutex<Vec<String>>>) {
+        a_node_answering(move || status)
+    }
+
+    /// 「[Opus 5.5] A node that answers each request with what `status` says at that moment.」
+    fn a_node_answering(
+        status: impl Fn() -> u16 + Send + 'static,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let at = listener.local_addr().expect("its address");
         let took = Arc::new(Mutex::new(Vec::new()));
@@ -226,7 +257,8 @@ mod tests {
                 }
                 let _ = (&asked).write_all(
                     format!(
-                        "HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        "HTTP/1.1 {} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        status()
                     )
                     .as_bytes(),
                 );
@@ -300,6 +332,55 @@ mod tests {
                 .join("\n")
                 .contains("no peer answered");
             assert_eq!(at_sentry, to_sentry, "status {status}, down {down}");
+        }
+    }
+
+    // "And a lot, if not most of it is operational noise or bad handling of a node that is expected to go down frequently"
+    /// 「[Opus 5.5] A node that restarts is waited out: the error is held, the node asked again, and Sentry」
+    /// 「[Opus 5.5] gets it only when the node stays gone past the hold. Time is scaled down: a retry of 50ms,」
+    /// 「[Opus 5.5] a hold of 600ms.」
+    #[test]
+    fn a_restart_is_waited_out_and_sentry_gets_only_a_node_that_stays_gone() {
+        let _one = ONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (down_for, to_sentry) in [
+            (Duration::from_millis(250), false),
+            (Duration::from_mins(1), true),
+        ] {
+            let began = std::time::Instant::now();
+            let (node, took) =
+                a_node_answering(move || if began.elapsed() < down_for { 503 } else { 200 });
+            let held = Arc::new(Held::default());
+            let dsn = ["https://key", "sentry.invalid/1"].join("\u{40}");
+            let _open = report(Reporting {
+                node,
+                dsn,
+                transport: Some(Arc::new(held.clone())),
+                holding: Some(Holding {
+                    retry: Duration::from_millis(50),
+                    hold: Duration::from_millis(600),
+                }),
+                ..Reporting::default()
+            })
+            .expect("it starts");
+            shown(&HERE.make(What::new(
+                Severity::Error,
+                "rooms",
+                "the room was not read",
+                "the node is restarting",
+            )));
+            std::thread::sleep(Duration::from_millis(900));
+            let asked = took.lock().expect("kept").len();
+            assert!(asked > 1, "the node was asked {asked} times, not again");
+            let at_sentry = held
+                .0
+                .lock()
+                .expect("held")
+                .join("\n")
+                .contains("the room was not read");
+            assert_eq!(at_sentry, to_sentry, "down for {down_for:?}");
+            assert!(close(Duration::from_secs(10)), "it did not close in time");
         }
     }
 }
