@@ -97,6 +97,7 @@ final class ARestartIsWaitedOut: XCTestCase {
         keepingIn: (String, URL) -> URL?
     )!
     private var file: URL?
+    private var couldSend: (() -> Bool)!
     private var clock = Date(timeIntervalSince1970: 0)
     private var laters: [() -> Void] = []
     private var asked: [URLRequest] = []
@@ -105,6 +106,8 @@ final class ARestartIsWaitedOut: XCTestCase {
     override func setUp() {
         saved = (Report.asking, Report.toSentry, Report.holding, Report.now, Report.later, Report.keepingIn)
         Report.ended()
+        couldSend = Report.canSend
+        Report.canSend = { true }
         Report.keepingIn = { [unowned self] _, _ in self.file }
         Report.holding = .restart
         Report.now = { [unowned self] in self.clock }
@@ -120,6 +123,7 @@ final class ARestartIsWaitedOut: XCTestCase {
 
     override func tearDown() {
         (Report.asking, Report.toSentry, Report.holding, Report.now, Report.later, Report.keepingIn) = saved
+        Report.canSend = couldSend
         Report.nodeAt = nil
         Report.ended()
         if let file { try? FileManager.default.removeItem(at: file) }
@@ -326,6 +330,41 @@ final class ARestartIsWaitedOut: XCTestCase {
         waitOut()
         XCTAssertEqual(sentried.count, 2)
         XCTAssertEqual(begun, 2, "what was taken up went to Sentry without starting it")
+    }
+
+    // 「[Opus 5.5] CodeRabbit on #26: with no DSN and no Error sent since, what was taken up was sent to a Sentry not」
+    // 「[Opus 5.5] started, and lost. It waits, held and kept, until Sentry can be started.」
+    func testWhatALaterProcessTakesUpWaitsWhileNothingCouldStartSentry() {
+        keptInAFile()
+        aNode(downFor: 3600)
+        Report.send(aFailure()) {}
+        aLaterProcess(after: 120)
+        Report.canSend = { false }
+        while clock.timeIntervalSince1970 < 600, !laters.isEmpty { laters.removeFirst()() }
+        XCTAssertEqual(sentried, [], "sent to a Sentry nothing could start")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file?.path ?? ""), "no longer kept")
+        Report.canSend = { true }
+        waitOut()
+        XCTAssertEqual(sentried, ["the node did not answer"])
+    }
+
+    // 「[Opus 5.5] CodeRabbit on QNTX-Web #164: "When the refused error and a later error expire in the same round,」
+    // 「[Opus 5.5] the later error goes to Sentry by age alone." Each is offered the node before Sentry gets it.」
+    func testOneThatWaitedBehindARefusedOneIsAskedBeforeSentryGetsIt() {
+        Report.asking = { [unowned self] request, answer in
+            self.asked.append(request)
+            let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+            answer(body.contains("the room was not written"))
+        }
+        Report.send(aFailure()) {}
+        Report.send(
+            Origin("island").make(
+                What(severity: .error, context: Context(surface: "island", region: "poll"), title: "the room was not written", why: "it restarts"))
+        ) {}
+        waitOut()
+        XCTAssertEqual(sentried, ["the node did not answer"], "what waited behind it went to Sentry unasked")
+        let last = String(decoding: asked.last?.httpBody ?? Data(), as: UTF8.self)
+        XCTAssertTrue(last.contains("the room was not written"), last)
     }
 
     // 「[Opus 5.5] CodeRabbit on #26: one file for each sender and node, so what was held for one node is never」

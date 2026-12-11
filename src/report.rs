@@ -477,6 +477,54 @@ mod tests {
         assert!(at_node.contains("the room was not written"));
     }
 
+    // 「[Opus 5.5] CodeRabbit on QNTX-Web #164: "When the refused error and a later error expire in the same round,」
+    // 「[Opus 5.5] the later error goes to Sentry by age alone." Each is offered the node before Sentry gets it.」
+    #[test]
+    fn one_that_waited_behind_a_refused_one_is_asked_before_sentry_gets_it() {
+        let _one = ONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counts = asked.clone();
+        let (node, took) = a_node_answering(move || {
+            if counts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                503
+            } else {
+                200
+            }
+        });
+        let held = Arc::new(Held::default());
+        let _open = report(Reporting {
+            node,
+            dsn: ["https://key", "sentry.invalid/1"].join("\u{40}"),
+            transport: Some(Arc::new(held.clone())),
+            holding: Some(Holding {
+                retry: Duration::from_secs(5),
+                hold: Duration::from_millis(100),
+            }),
+            ..Reporting::default()
+        })
+        .expect("it starts");
+        for said in ["the room was not read", "the room was not written"] {
+            shown(&HERE.make(What::new(
+                Severity::Error,
+                "rooms",
+                said,
+                "the node is restarting",
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        let at_sentry = held.0.lock().expect("held").join("\n");
+        let at_node = took.lock().expect("kept").join("\n");
+        assert!(close(Duration::from_secs(10)), "it did not close in time");
+        assert!(at_sentry.contains("the room was not read"));
+        assert!(
+            !at_sentry.contains("the room was not written"),
+            "sent to Sentry unasked"
+        );
+        assert!(at_node.contains("the room was not written"));
+    }
+
     // "sacred-error should be the main owner of what we see as an error, the way an end user would experience it."
     /// 「[Opus 5.5] One process: a node answering as said, an error shown, waited for, and closed. It says what」
     /// 「[Opus 5.5] the node took and what Sentry got.」

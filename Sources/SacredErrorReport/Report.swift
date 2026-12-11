@@ -135,6 +135,8 @@ public enum Report {
         let error: SacredError
         let begin: () -> Void
         let since: Date
+        /// 「[Opus 5.5] Taken up from an earlier process: its begin is the last one sent here.」
+        var restored = false
     }
 
     // "sacred-error should be the main owner of what we see as an error, the way an end user would experience it."
@@ -170,7 +172,7 @@ public enum Report {
         askingNow = nil
         offered = []
         unkept = []
-        beginning = {}
+        beginning = nil
         keeping = nil
         lock.unlock()
     }
@@ -202,7 +204,9 @@ public enum Report {
     private static var unkept: Set<UUID> = []
     /// 「[Opus 5.5] The begin of the last Error sent: what was taken up from an earlier process has none of its」
     /// 「[Opus 5.5] own, and starts Sentry with this. Under lock.」
-    private static var beginning: () -> Void = {}
+    private static var beginning: (() -> Void)?
+    /// 「[Opus 5.5] Whether Sentry is started, or could be by the begin of an Error sent here. Under lock.」
+    static var canSend: () -> Bool = { SentrySDK.isEnabled || beginning != nil }
 
     /// 「[Opus 5.5] Takes up what an earlier process kept, from when it happened, and asks the node for it.」
     private static func load(_ file: URL?) {
@@ -221,9 +225,10 @@ public enum Report {
                     lock.lock()
                     let latest = beginning
                     lock.unlock()
-                    latest()
+                    latest?()
                 }
-                held.append(Held(one: one.one, asked: request(at, one.envelope), error: one.error, begin: begin, since: one.since))
+                held.append(
+                    Held(one: one.one, asked: request(at, one.envelope), error: one.error, begin: begin, since: one.since, restored: true))
             }
         }
         held.sort { $0.since < $1.since }
@@ -288,15 +293,23 @@ public enum Report {
                 askAgain()
                 return
             }
-            let due = now().addingTimeInterval(-holding.hold)
-            let gone = held.filter { $0.since <= due }
-            held.removeAll { $0.since <= due }
-            keep()
+            // 「[Opus 5.5] Only the one the node just refused goes to Sentry, once it has waited hold; the next is」
+            // 「[Opus 5.5] asked at once, so none goes to Sentry having waited behind it unasked. One taken up from」
+            // 「[Opus 5.5] an earlier process waits on while nothing could start Sentry for it.」
+            let gone = first.since <= now().addingTimeInterval(-holding.hold) && (!first.restored || canSend())
+            if gone {
+                held.removeAll { $0.one == first.one }
+                keep()
+            }
             let more = !held.isEmpty
             retrying = more
             lock.unlock()
-            for waited in gone { toSentry(waited.error, waited.begin) }
-            if more { later(holding.retry, askAgain) }
+            if gone {
+                toSentry(first.error, first.begin)
+                if more { askAgain() }
+            } else if more {
+                later(holding.retry, askAgain)
+            }
         }
     }
 

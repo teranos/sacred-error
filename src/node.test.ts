@@ -328,3 +328,15 @@ test("a page frozen while it asks, whose record another took meanwhile, does not
   await first.settle()
   expect(first.toSentry).toEqual([])
 })
+
+// 「[Opus 5.5] CodeRabbit on QNTX-Web #164: "When the refused error and a later error expire in the same round, the」
+// 「[Opus 5.5] later error goes to Sentry by age alone." Each is offered the node before Sentry gets it.」
+test("one that waited behind a refused one is asked before Sentry gets it, and the node may take it", async () => {
+  const { sending, toNode, toSentry, calls, step } = aPair(async (title) => (title === "A" ? 503 : 200))
+  await sending.send(anError("A"))
+  await sending.send(anError("B"))
+  while (calls.length > 0 && toSentry.length === 0) await step()
+  expect(toSentry).toEqual(["A"])
+  expect(toNode.at(-1)).toBe("B")
+  expect(toSentry).not.toContain("B")
+})

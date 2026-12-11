@@ -44,6 +44,8 @@ impl TransportFactory for NodeFirst {
 
 struct Held {
     envelope: Envelope,
+    /// 「[Opus 5.5] The node itself refused this one: only such a one goes to Sentry by its age.」
+    refused: bool,
     since: Instant,
     /// 「[Opus 5.5] since, as a time a later process can read.」
     at: SystemTime,
@@ -124,6 +126,7 @@ fn kept(file: &PathBuf) -> VecDeque<Held> {
         let since = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
         held.push_back(Held {
             envelope,
+            refused: false,
             since,
             at,
         });
@@ -288,15 +291,17 @@ fn asks(
         if state.life != Life::Open && (state.held.is_empty() || state.kept()) && !state.release {
             return;
         }
-        // 「[Opus 5.5] Only what the node refused waits out the hold: one not yet asked is asked first. A refusal」
-        // 「[Opus 5.5] counts for what was held when it came, not for what came after it.」
-        while state.held.front().is_some_and(|held| {
-            state.refused.is_some_and(|refused| refused >= held.since)
-                && held.since.elapsed() >= holding.hold
-        }) {
+        // 「[Opus 5.5] Only what the node itself refused waits out the hold: one that waited behind it is asked」
+        // 「[Opus 5.5] next, at once, and goes to Sentry only once the node has refused it too.」
+        while state
+            .held
+            .front()
+            .is_some_and(|held| held.refused && held.since.elapsed() >= holding.hold)
+        {
             if let Some(held) = state.held.pop_front() {
                 sentry.send_envelope(held.envelope);
             }
+            state.refused = None;
             keep(&mut state);
             shared.1.notify_all();
         }
@@ -323,6 +328,9 @@ fn asks(
                 sentry.send_envelope(envelope);
             } else {
                 state.refused = Some(Instant::now());
+                if let Some(held) = state.held.front_mut() {
+                    held.refused = true;
+                }
             }
             shared.1.notify_all();
             continue;
@@ -332,7 +340,7 @@ fn asks(
             (None, Some(_)) => Duration::ZERO,
             (Some(refused), Some(held)) => {
                 let retry = holding.retry.saturating_sub(refused.elapsed());
-                if refused >= held.since {
+                if held.refused {
                     retry.min(holding.hold.saturating_sub(held.since.elapsed()))
                 } else {
                     retry
@@ -361,6 +369,7 @@ impl Transport for ToNode {
         }
         state.held.push_back(Held {
             envelope,
+            refused: false,
             since: Instant::now(),
             at: SystemTime::now(),
         });

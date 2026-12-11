@@ -167,16 +167,22 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
     const askingAgain = async () => {
       try {
         keep()
-        // 「[Opus 5.5] Oldest first; the first the node does not take ends this round.」
+        // 「[Opus 5.5] Oldest first. One the node does not take goes to Sentry if it has waited the hold, and the」
+        // 「[Opus 5.5] next is asked; one still within it ends this round. So Sentry gets only what the node itself」
+        // 「[Opus 5.5] refused, never one that waited behind it unasked.」
         for (const one of held.filter((one) => tookLate.has(one.envelope as object))) takeOff(one)
         for (let first = held[0]; first !== undefined; first = held[0]) {
-          if (!(await taken(first.envelope))) break
+          if (await taken(first.envelope)) {
+            takeOff(first)
+            continue
+          }
+          // 「[Opus 5.5] A page frozen while it asked may find, now, that another took its record and sent it.」
+          keep()
+          if (!held.includes(first)) continue
+          if (first.since > now() - holding.hold) break
           takeOff(first)
+          await toSentry(first.envelope)
         }
-        // 「[Opus 5.5] A page frozen while it asked may find, now, that another took its record and sent it.」
-        keep()
-        const late = now() - holding.hold
-        for (const one of held.filter((one) => one.since <= late)) if (takeOff(one)) await toSentry(one.envelope)
       } finally {
         asking = false
         keep()
