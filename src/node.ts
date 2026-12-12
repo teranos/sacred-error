@@ -59,6 +59,51 @@ export type Holding = {
 export const RESTART: Holding = { retry: 15_000, hold: 300_000 }
 
 /**
+ * 「[Opus 5.5] How many sends are with the node at once. A browser's fetch transport takes 40 and keeps」
+ * 「[Opus 5.5] 15 alive past a page's end; 10 stays under both.」
+ */
+export const ASKING = 10
+
+/**
+ * 「[Opus 5.5] Places for sends to one transport. admit takes one at once when one is free, so a send with」
+ * 「[Opus 5.5] room goes in the same turn; else it waits, or is refused when every place is held by a send past」
+ * 「[Opus 5.5] its deadline. release gives the place back when its send settles.」
+ */
+function places(most: number) {
+  let pending = 0
+  let late = 0
+  const waiting: Array<(go: boolean) => void> = []
+  const next = () => {
+    while (waiting.length > 0) {
+      if (pending < most) {
+        pending++
+        waiting.shift()?.(true)
+      } else if (late >= most) waiting.shift()?.(false)
+      else return
+    }
+  }
+  return {
+    admit(): boolean | Promise<boolean> {
+      if (pending < most) {
+        pending++
+        return true
+      }
+      if (late >= most) return false
+      return new Promise<boolean>((go) => waiting.push(go))
+    },
+    overdue() {
+      late++
+      next()
+    },
+    release(wasLate: boolean) {
+      pending--
+      if (wasLate) late--
+      next()
+    },
+  }
+}
+
+/**
  * 「[Opus 5.5] The transport make would make, sending what carries an error to node first. When the node」
  * 「[Opus 5.5] refuses it, answers nothing, or cannot be reached, it is held and the node asked again;」
  * 「[Opus 5.5] Sentry gets it when the node has not taken it within the hold, or on a flush.」
@@ -100,16 +145,34 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
       if (saved.own.length !== held.length) held.splice(0, held.length, ...(saved.own as typeof held))
     }
 
+    // 「[Opus 5.5] CodeRabbit on sacred-error #28: every one held asked at once overflowed the transport. A」
+    // 「[Opus 5.5] browser's fetch transport takes 40 at a time and answers {} for the rest, unsent: read as a」
+    // 「[Opus 5.5] refusal, those went to Sentry's transport, which overflowed too. At most ASKING sends are」
+    // 「[Opus 5.5] with the node at a time, each until it settles; the rest wait their turn. When every one」
+    // 「[Opus 5.5] with it is past its answer deadline, the node is not answering, and those waiting are not」
+    // 「[Opus 5.5] sent: it did not take them.」
+    const node_ = places(ASKING)
+    // 「[Opus 5.5] Sends falling back to Sentry wait their turn the same way, so a burst past the hold does」
+    // 「[Opus 5.5] not overflow its transport either.」
+    const sentry_ = places(ASKING)
+
     // 「[Opus 5.5] A node that does not answer would hold every ask, and with it the hold, open. It has」
-    // 「[Opus 5.5] holding.answer ms; after that it did not take it, and what it still takes later is kept in」
-    // 「[Opus 5.5] tookLate, so it is neither asked again nor sent to Sentry. A Sentry SDK's transport takes」
-    // 「[Opus 5.5] no signal to stop a send, so the ask is not stopped: when it is taken after Sentry was」
-    // 「[Opus 5.5] already sent it, both have it.」
-    const taken = (envelope: E): Promise<boolean> =>
+    // 「[Opus 5.5] holding.answer ms from when its send goes; after that it did not take it, and what it still」
+    // 「[Opus 5.5] takes later is kept in tookLate, so it is neither asked again nor sent to Sentry. A Sentry」
+    // 「[Opus 5.5] SDK's transport takes no signal to stop a send, so the ask is not stopped: when it is taken」
+    // 「[Opus 5.5] after Sentry was already sent it, both have it.」
+    const taken = (envelope: E): Promise<boolean> => {
+      const admitted = node_.admit()
+      if (admitted === true) return asked(envelope)
+      if (admitted === false) return Promise.resolve(false)
+      return admitted.then((yes) => (yes ? asked(envelope) : false))
+    }
+    const asked = (envelope: E): Promise<boolean> =>
       new Promise((answered) => {
         let waited = true
         const timer = setTimeout(() => {
           waited = false
+          node_.overdue()
           answered(false)
         }, holding.answer ?? 10_000)
         const took = async () => {
@@ -123,6 +186,7 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
         }
         void took().then((yes) => {
           clearTimeout(timer)
+          node_.release(!waited)
           if (waited) answered(yes)
           else if (yes) tookLate.add(envelope as object)
         })
@@ -140,9 +204,39 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
     // 「[Opus 5.5] any send Sentry refuses is.」
     const toSentry = async (envelope: E): Promise<void> => {
       if (tookLate.has(envelope as object)) return
+      const admitted = sentry_.admit()
+      if (admitted !== true) await admitted
       try {
         await sentry.send(envelope)
-      } catch {}
+      } catch {
+      } finally {
+        sentry_.release(false)
+      }
+    }
+
+    // 「[Opus 5.5] CodeRabbit on sacred-error #28: one past its hold left held before Sentry's transport had a」
+    // 「[Opus 5.5] place for it, so it was no longer kept, and a page closed while it waited lost it. It stays」
+    // 「[Opus 5.5] held, and kept, until it has a place; meanwhile no round asks it, and a flush waits for it.」
+    const leaving = new Set<object>()
+    const falling = new Set<Promise<void>>()
+    const fallBack = (one: { envelope: E; since: number }) => {
+      leaving.add(one)
+      const going = (async () => {
+        const admitted = sentry_.admit()
+        if (admitted !== true) await admitted
+        try {
+          if (!takeOff(one)) return
+          keep()
+          if (tookLate.has(one.envelope as object)) return
+          await sentry.send(one.envelope)
+        } catch {
+        } finally {
+          sentry_.release(false)
+          leaving.delete(one)
+        }
+      })()
+      falling.add(going)
+      void going.then(() => falling.delete(going))
     }
 
     const askLater = () => {
@@ -167,34 +261,21 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
     const askingAgain = async () => {
       try {
         keep()
-        // 「[Opus 5.5] Oldest first. One the node does not take goes to Sentry if it has waited the hold, and the」
-        // 「[Opus 5.5] next is asked; one still within it ends this round. So Sentry gets only what the node itself」
-        // 「[Opus 5.5] refused, never one that waited behind it unasked.」
         for (const one of held.filter((one) => tookLate.has(one.envelope as object))) takeOff(one)
-        for (let first = held[0]; first !== undefined; first = held[0]) {
-          if (await taken(first.envelope)) {
-            takeOff(first)
-            continue
-          }
-          // 「[Opus 5.5] A page frozen while it asked may find, now, that another took its record and sent it.」
-          keep()
-          if (!held.includes(first)) continue
-          if (first.since > now() - holding.hold) break
-          takeOff(first)
+        // 「[Opus 5.5] CodeRabbit on QNTX-Web #164: asked oldest first and ended at one still within its hold, one」
+        // 「[Opus 5.5] the node would take waited behind one it refused. Every one held is asked, ASKING at a time; one it」
+        // 「[Opus 5.5] refuses goes to Sentry once past its hold. So Sentry gets only what the node itself refused.」
+        const asked = held.filter((one) => !leaving.has(one))
+        const answers = await Promise.all(asked.map((one) => taken(one.envelope)))
+        // 「[Opus 5.5] A page frozen while it asked may find, now, that another took its record and sent it.」
+        keep()
+        asked.forEach((one, at) => {
+          if (!held.includes(one)) return
+          if (answers[at]) takeOff(one)
           // 「[Opus 5.5] CodeRabbit on QNTX-Web #164: awaited, a send that never settled held every later one.」
-          // 「[Opus 5.5] Not waited for: the transport's own flush, which a flush ends with, waits for it.」
-          void toSentry(first.envelope)
-          // 「[Opus 5.5] CodeRabbit on QNTX-Web #164: asked one after another, each past its hold waited out the」
-          // 「[Opus 5.5] answer deadline of every one before it. The node has just refused: all of them past their」
-          // 「[Opus 5.5] hold are asked at once, and each it refuses goes to Sentry.」
-          const due = held.filter((one) => one.since <= now() - holding.hold)
-          const answers = await Promise.all(due.map((one) => taken(one.envelope)))
-          keep()
-          due.forEach((one, at) => {
-            if (!takeOff(one)) return
-            if (!answers[at]) void toSentry(one.envelope)
-          })
-        }
+          // 「[Opus 5.5] Not waited for here; a flush waits for it.」
+          else if (one.since <= now() - holding.hold) fallBack(one)
+        })
       } finally {
         asking = false
         keep()
@@ -219,15 +300,28 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
         keep()
         askLater()
       }
-      if (loaded.next !== undefined) later(Math.max(1, loaded.next - now()), look)
+      if (loaded.next !== undefined) lookAt(loaded.next)
+    }
+    /** 「[Opus 5.5] When the next look is set for, so a page that hears every write sets one, not one a write.」 */
+    let looking: number | undefined
+    const lookAt = (at: number) => {
+      if (looking !== undefined && looking <= at) return
+      looking = at
+      later(Math.max(1, at - now()), () => {
+        if (looking !== at) return
+        looking = undefined
+        look()
+      })
     }
     look()
+    // 「[Opus 5.5] CodeRabbit on QNTX-Web #164: a page open before another wrote its record never looked again.」
+    store?.watch?.(look)
 
     /** 「[Opus 5.5] A flush with a store: the node is offered what is held once more, as a round, and what it」
      * 「[Opus 5.5] does not take stays held and kept.」 */
     const offering = async () => {
       try {
-        for (const one of [...held]) {
+        for (const one of held.filter((one) => !leaving.has(one))) {
           if (tookLate.has(one.envelope as object) || (await taken(one.envelope))) takeOff(one)
         }
       } finally {
@@ -242,7 +336,9 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
       send: (envelope: E) => {
         if (!carriesAnError(envelope)) return sentry.send(envelope)
         const first = (async () => {
-          if (held.length === 0 && (await taken(envelope))) return { statusCode: 200 }
+          // 「[Opus 5.5] CodeRabbit on QNTX-Web #164: asked only while nothing was held, one the node would take」
+          // 「[Opus 5.5] waited behind one it refused. Each is asked as it comes.」
+          if (await taken(envelope)) return { statusCode: 200 }
           if (holding.hold <= 0) return sentry.send(envelope)
           held.push({ envelope, since: now() })
           keep()
@@ -265,7 +361,7 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
         const started = Date.now()
         // 「[Opus 5.5] A round of asking again is waited for first: what it is asking the node is not asked」
         // 「[Opus 5.5] twice, and what it gets taken is not sent to Sentry.」
-        const before = [...sending, round, ...handoffs]
+        const before = [...sending, round, ...handoffs, ...falling]
         const handing = (async () => {
           await Promise.allSettled(before)
           // 「[Opus 5.5] A round begun while this waited is waited for too. Nothing runs between this and the」

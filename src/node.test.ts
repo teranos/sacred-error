@@ -87,16 +87,15 @@ test("what the node takes after a flush took the one asked is not another taken 
   let asked = 0
   const { sending, toNode, toSentry, calls, step, settle } = aPair(async () => {
     asked += 1
-    // 「[Opus 5.5] A refused twice, B held behind it, then the next retry's ask for A waits while a flush takes both.」
+    // 「[Opus 5.5] A and B each refused as they come, then the retry's ask for A waits while a flush takes both.」
     if (asked === 3) return new Promise<number>((r) => (answer = r))
-    return asked <= 2 ? 503 : 200
+    return asked <= 2 || asked === 4 ? 503 : 200
   })
   await sending.send(anError("A"))
   await sending.send(anError("B"))
-  await step()
   calls.shift()?.()
   await settle()
-  expect(asked).toBe(3)
+  expect(asked).toBe(4)
   const flushed = sending.flush()
   answer(200)
   await flushed
@@ -175,7 +174,9 @@ test("a node that never answers does not hold the hold open: Sentry gets the Err
   await sending.send(anError("A"))
   while (calls.length > 0 && toSentry.length === 0) await step()
   expect(toSentry).toEqual(["A"])
-  expect(toNode.length).toBe(21)
+  // 「[Opus 5.5] Asked again each retry until 10 sends to it are pending past their deadline: then it is not」
+  // 「[Opus 5.5] answering, and nothing more is sent to it until one settles.」
+  expect(toNode.length).toBe(10)
 })
 
 test("what the node takes after it was no longer waited for is neither asked again nor sent to Sentry", async () => {
@@ -213,7 +214,8 @@ test("a flush during a round of asking again waits for it: what the round gets t
 test("a flush after one that ran out of time waits for what that one is still handing over", async () => {
   let answer: (status: number) => void = () => {}
   const { sending, toNode, toSentry } = aPair(() =>
-    toNode.length === 2 ? new Promise((r) => (answer = r)) : Promise.resolve(503),
+    // 「[Opus 5.5] A and B refused as they come; the flush's ask for A is not answered in time.」
+    toNode.length === 3 ? new Promise((r) => (answer = r)) : Promise.resolve(503),
   )
   await sending.send(anError("A"))
   await sending.send(anError("B"))
@@ -235,6 +237,7 @@ test("a round of asking again begun while a flush waits for a first send is wait
   await settle()
   const flushed = sending.flush()
   await settle()
+  // 「[Opus 5.5] The round begins while B's first send still asks, so it asks A alone.」
   calls.shift()?.()
   await settle()
   answers[1]?.(503)
@@ -242,11 +245,9 @@ test("a round of asking again begun while a flush waits for a first send is wait
   answers[2]?.(200)
   await settle()
   answers[3]?.(503)
-  await settle()
-  answers[4]?.(503)
   expect(await flushed).toBe(true)
-  // 「[Opus 5.5] The round, once the node took A, asks B; the flush, once the round is done, asks B once more.」
-  expect(toNode).toEqual(["A", "B", "A", "B", "B"])
+  // 「[Opus 5.5] The flush, once the round that got A taken is done, asks B once more.」
+  expect(toNode).toEqual(["A", "B", "A", "B"])
   expect(toSentry).toEqual(["B"])
 })
 
@@ -369,6 +370,139 @@ test("one that waited behind a refused one is asked before Sentry gets it, and t
   await sending.send(anError("B"))
   while (calls.length > 0 && toSentry.length === 0) await step()
   expect(toSentry).toEqual(["A"])
-  expect(toNode.at(-1)).toBe("B")
+  // 「[Opus 5.5] B is asked as it comes, and taken, not held behind A.」
+  expect(toNode.slice(0, 2)).toEqual(["A", "B"])
   expect(toSentry).not.toContain("B")
+})
+
+// 「[Opus 5.5] CodeRabbit on QNTX-Web #164: "An Error the node would accept can therefore wait until the oldest Error's hold expires."」
+test("one the node refused once and takes later is taken at the next retry, not after the one before it is past its hold", async () => {
+  let bAsked = 0
+  const { sending, toNode, toSentry, step, now } = aPair(async (title) => {
+    if (title === "A") return 503
+    bAsked += 1
+    return bAsked === 1 ? 503 : 200
+  })
+  await sending.send(anError("A"))
+  await sending.send(anError("B"))
+  await step()
+  expect(now()).toBe(15_000)
+  expect(toNode.filter((title) => title === "B")).toEqual(["B", "B"])
+  expect(toSentry).toEqual([])
+})
+
+// 「[Opus 5.5] CodeRabbit on QNTX-Web #164: "A page that opens before another page of the same origin saves a refused Error never reads that record."」
+test("a page open before another wrote its record hears of it, and takes it once that record is quiet", async () => {
+  const storage = aStorage()
+  const heard: Array<(key: string | null) => void> = []
+  const listen = (call: (key: string | null) => void) => void heard.push(call)
+  // 「[Opus 5.5] The open page starts first, with nothing stored; the other writes a record after, then is gone.」
+  const open = aPair(async () => 200, undefined, undefined, (now) => keptIn(storage, NODE, 120_000, now, listen))
+  await open.settle()
+  expect(open.calls.length).toBe(0)
+  const closed = aPair(async () => 503, undefined, undefined, (now) => keptIn(storage, NODE, 120_000, now))
+  await closed.sending.send(anError("A"))
+  for (const call of heard) call(storage.key(0))
+  expect(open.calls.length).toBe(1)
+  // 「[Opus 5.5] Another write heard sets no second look.」
+  for (const call of heard) call(storage.key(0))
+  expect(open.calls.length).toBe(1)
+  while (open.calls.length > 0 && open.toNode.length === 0) await open.step()
+  expect(open.toNode).toEqual(["A"])
+  expect(open.now()).toBe(135_000)
+  expect(open.toSentry).toEqual([])
+  expect(storage.length).toBe(0)
+})
+
+// 「[Opus 5.5] CodeRabbit on sacred-error #28: "With 96 persisted errors already past their hold, this starts 96 asks before any response settles. In `@sentry/browser` 10.73.0, the default fetch transport admits 40 requests. Overflow returns `{}` without sending a request."」
+test("96 held past their hold, a node back and a transport that takes 40 at a time: the node gets all 96, Sentry none", async () => {
+  const storage = aStorage()
+  const first = aPair(async () => 503, undefined, undefined, (now) => keptIn(storage, NODE, 120_000, now))
+  for (let i = 0; i < 96; i++) await first.sending.send(anError(`E${i}`))
+  // 「[Opus 5.5] As @sentry/browser's fetch transport: past 40 in flight it answers {}, and sends nothing.」
+  let inFlight = 0
+  const took: string[] = []
+  const next = aPair(
+    async (title) => {
+      if (inFlight >= 40) return undefined as unknown as number
+      inFlight++
+      await new Promise((r) => setTimeout(r, 2))
+      inFlight--
+      took.push(title)
+      return 200
+    },
+    undefined,
+    undefined,
+    (now) => keptIn(storage, NODE, 120_000, now),
+    300_000,
+  )
+  await next.step()
+  for (let i = 0; i < 50 && took.length < 96; i++) await next.settle()
+  expect(new Set(took).size).toBe(96)
+  expect(next.toSentry).toEqual([])
+})
+
+// 「[Opus 5.5] CodeRabbit on sacred-error #28: "At Line 156, the answer deadline releases a place without cancelling the node request. If 40 requests remain pending, later asks can still overflow the node transport and return `{}` without a request."」
+test("a node that never answers has at most 10 sends pending, and Sentry gets every Error once past its hold", async () => {
+  let pending = 0
+  let most = 0
+  const { sending, toSentry, calls, step } = aPair(
+    () => {
+      pending++
+      most = Math.max(most, pending)
+      return new Promise<number>(() => {})
+    },
+    undefined,
+    5,
+  )
+  for (let i = 0; i < 30; i++) await sending.send(anError(`E${i}`))
+  while (calls.length > 0 && toSentry.length < 30) await step()
+  expect(most).toBeLessThanOrEqual(10)
+  expect(new Set(toSentry).size).toBe(30)
+})
+
+// 「[Opus 5.5] CodeRabbit on sacred-error #28: "At Line 231, fallback sends start together. If 96 expired errors need fallback and Sentry's first 40 requests remain pending, the other 56 can overflow its transport too."」
+test("96 past their hold that the node refuses all reach a Sentry transport that takes 40 at a time", async () => {
+  const storage = aStorage()
+  const first = aPair(async () => 503, undefined, undefined, (now) => keptIn(storage, NODE, 120_000, now))
+  for (let i = 0; i < 96; i++) await first.sending.send(anError(`E${i}`))
+  let inFlight = 0
+  const took: string[] = []
+  const next = aPair(
+    async () => 503,
+    async (title) => {
+      if (inFlight >= 40) return undefined as unknown as number
+      inFlight++
+      await new Promise((r) => setTimeout(r, 2))
+      inFlight--
+      took.push(title)
+      return 200
+    },
+    undefined,
+    (now) => keptIn(storage, NODE, 120_000, now),
+    300_000,
+  )
+  await next.step()
+  for (let i = 0; i < 50 && took.length < 96; i++) await next.settle()
+  expect(new Set(took).size).toBe(96)
+})
+
+// 「[Opus 5.5] CodeRabbit on sacred-error #28: "At Line 251, fallback errors leave `held` before they get a Sentry place. `keep()` then removes them from storage."」
+test("one past its hold still waiting for a place with Sentry stays kept, so a page closed then does not lose it", async () => {
+  const storage = aStorage()
+  const first = aPair(async () => 503, undefined, undefined, (now) => keptIn(storage, NODE, 120_000, now))
+  for (let i = 0; i < 30; i++) await first.sending.send(anError(`E${i}`))
+  const next = aPair(
+    async () => 503,
+    () => new Promise<number>(() => {}),
+    undefined,
+    (now) => keptIn(storage, NODE, 120_000, now),
+    300_000,
+  )
+  await next.step()
+  await next.settle()
+  // 「[Opus 5.5] 10 went to Sentry, which never answers; 20 wait for a place, and the page is closed now.」
+  expect(next.toSentry.length).toBe(10)
+  const kept = [...Array(storage.length).keys()].flatMap((i) => JSON.parse(storage.getItem(storage.key(i) ?? "") ?? "{}").held ?? [])
+  expect(kept.length).toBe(20)
 })

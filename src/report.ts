@@ -27,6 +27,10 @@ export type Reporting = {
 
 /** 「[Opus 5.5] Starts the client. It says whether anything leaves.」 */
 export function report(r: Reporting): boolean {
+  // 「[Opus 5.5] CodeRabbit on sacred-error #28: a client disabled or replaced kept its storage listener, and」
+  // 「[Opus 5.5] could still take another page's record and send it. The one before stops looking.」
+  retire?.()
+  retire = undefined
   const node = r.node?.trim() ?? ""
   const dsn = r.dsn.trim() || node
   if (!dsn) {
@@ -61,20 +65,44 @@ export function report(r: Reporting): boolean {
 /**
  * 「[Opus 5.5] A page keeps what it holds in its origin's localStorage, so a hidden tab, a closed one or a」
  * 「[Opus 5.5] killed app does not end it: the next page goes on with it. A record no page has written for」
- * 「[Opus 5.5] the hold is one whose page is gone. Where localStorage cannot be used, nothing is kept.」
+ * 「[Opus 5.5] 2 minutes, or the hold if shorter, is one whose page is gone. Where localStorage cannot be used, nothing is kept.」
  */
+const TAKEN_AFTER = 120_000
+
 function kept(node: string, holding: Holding): Holding {
   if (holding.store || holding.hold <= 0) return holding
   let store: Store | undefined
   try {
     const storage = globalThis.localStorage
     void storage.length
-    store = keptIn(storage, node, holding.hold)
+    // 「[Opus 5.5] CodeRabbit on QNTX-Web #164: taken over only once unwritten for the hold, a closed page's」
+    // 「[Opus 5.5] Error waited up to a second hold. A page that holds anything writes its record each retry, and」
+    // 「[Opus 5.5] a hidden one at least once a minute, so one unwritten for 2 minutes is a closed or frozen page;」
+    // 「[Opus 5.5] a frozen one that wakes finds it taken and lets go of it.」
+    let retired = false
+    let listening: ((event: Event) => void) | undefined
+    const kept = keptIn(storage, node, Math.min(holding.hold, TAKEN_AFTER), Date.now, (heard) => {
+      listening = (event) => heard((event as StorageEvent).key)
+      globalThis.addEventListener?.("storage", listening)
+    })
+    // 「[Opus 5.5] Retired, it takes no other page's record; what this client already holds it still keeps.」
+    store = {
+      load: () => (retired ? { held: [] } : kept.load()),
+      save: (held) => kept.save(held),
+      watch: (changed) => kept.watch?.(() => retired || changed()),
+    }
+    retire = () => {
+      retired = true
+      if (listening) globalThis.removeEventListener?.("storage", listening)
+    }
   } catch {
     store = undefined
   }
   return store ? { ...holding, store } : holding
 }
+
+/** 「[Opus 5.5] Ends the current client's looking at other pages' records.」 */
+let retire: (() => void) | undefined
 
 const LEVEL: Record<Severity, Sentry.SeverityLevel> = { info: "info", warn: "warning", error: "error", panic: "fatal" }
 
