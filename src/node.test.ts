@@ -174,7 +174,9 @@ test("a node that never answers does not hold the hold open: Sentry gets the Err
   await sending.send(anError("A"))
   while (calls.length > 0 && toSentry.length === 0) await step()
   expect(toSentry).toEqual(["A"])
-  expect(toNode.length).toBe(21)
+  // 「[Opus 5.5] Asked again each retry until 10 sends to it are pending past their deadline: then it is not」
+  // 「[Opus 5.5] answering, and nothing more is sent to it until one settles.」
+  expect(toNode.length).toBe(10)
 })
 
 test("what the node takes after it was no longer waited for is neither asked again nor sent to Sentry", async () => {
@@ -438,4 +440,49 @@ test("96 held past their hold, a node back and a transport that takes 40 at a ti
   for (let i = 0; i < 50 && took.length < 96; i++) await next.settle()
   expect(new Set(took).size).toBe(96)
   expect(next.toSentry).toEqual([])
+})
+
+// 「[Opus 5.5] CodeRabbit on sacred-error #28: "At Line 156, the answer deadline releases a place without cancelling the node request. If 40 requests remain pending, later asks can still overflow the node transport and return `{}` without a request."」
+test("a node that never answers has at most 10 sends pending, and Sentry gets every Error once past its hold", async () => {
+  let pending = 0
+  let most = 0
+  const { sending, toSentry, calls, step } = aPair(
+    () => {
+      pending++
+      most = Math.max(most, pending)
+      return new Promise<number>(() => {})
+    },
+    undefined,
+    5,
+  )
+  for (let i = 0; i < 30; i++) await sending.send(anError(`E${i}`))
+  while (calls.length > 0 && toSentry.length < 30) await step()
+  expect(most).toBeLessThanOrEqual(10)
+  expect(new Set(toSentry).size).toBe(30)
+})
+
+// 「[Opus 5.5] CodeRabbit on sacred-error #28: "At Line 231, fallback sends start together. If 96 expired errors need fallback and Sentry's first 40 requests remain pending, the other 56 can overflow its transport too."」
+test("96 past their hold that the node refuses all reach a Sentry transport that takes 40 at a time", async () => {
+  const storage = aStorage()
+  const first = aPair(async () => 503, undefined, undefined, (now) => keptIn(storage, NODE, 120_000, now))
+  for (let i = 0; i < 96; i++) await first.sending.send(anError(`E${i}`))
+  let inFlight = 0
+  const took: string[] = []
+  const next = aPair(
+    async () => 503,
+    async (title) => {
+      if (inFlight >= 40) return undefined as unknown as number
+      inFlight++
+      await new Promise((r) => setTimeout(r, 2))
+      inFlight--
+      took.push(title)
+      return 200
+    },
+    undefined,
+    (now) => keptIn(storage, NODE, 120_000, now),
+    300_000,
+  )
+  await next.step()
+  for (let i = 0; i < 50 && took.length < 96; i++) await next.settle()
+  expect(new Set(took).size).toBe(96)
 })
