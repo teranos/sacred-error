@@ -59,6 +59,12 @@ export type Holding = {
 export const RESTART: Holding = { retry: 15_000, hold: 300_000 }
 
 /**
+ * 「[Opus 5.5] How many sends are with the node at once. A browser's fetch transport takes 40 and keeps」
+ * 「[Opus 5.5] 15 alive past a page's end; 10 stays under both.」
+ */
+export const ASKING = 10
+
+/**
  * 「[Opus 5.5] The transport make would make, sending what carries an error to node first. When the node」
  * 「[Opus 5.5] refuses it, answers nothing, or cannot be reached, it is held and the node asked again;」
  * 「[Opus 5.5] Sentry gets it when the node has not taken it within the hold, or on a flush.」
@@ -100,16 +106,54 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
       if (saved.own.length !== held.length) held.splice(0, held.length, ...(saved.own as typeof held))
     }
 
+    // 「[Opus 5.5] CodeRabbit on sacred-error #28: every one held asked at once overflowed the transport. A」
+    // 「[Opus 5.5] browser's fetch transport takes 40 at a time and answers {} for the rest, unsent: read as a」
+    // 「[Opus 5.5] refusal, those went to Sentry's transport, which overflowed too. At most ASKING asks are with」
+    // 「[Opus 5.5] the node at a time; the rest wait their turn, and an ask's answer deadline runs from when its」
+    // 「[Opus 5.5] send goes.」
+    let sendingToNode = 0
+    const turns: Array<() => void> = []
+    /** 「[Opus 5.5] Waits for a place with the node and takes it; let go gives it to the next waiting.」 */
+    // 「[Opus 5.5] Taken at once when one is free, so an ask with room goes out in the same turn as before.」
+    const place = (): (() => void) | Promise<() => void> => {
+      const take = () => {
+        sendingToNode++
+        return () => {
+          sendingToNode--
+          turns.shift()?.()
+        }
+      }
+      if (sendingToNode < ASKING) return take()
+      return (async () => {
+        while (sendingToNode >= ASKING) await new Promise<void>((go) => turns.push(go))
+        return take()
+      })()
+    }
+    const once = (call: () => void) => {
+      let called = false
+      return () => {
+        if (called) return
+        called = true
+        call()
+      }
+    }
+
     // 「[Opus 5.5] A node that does not answer would hold every ask, and with it the hold, open. It has」
     // 「[Opus 5.5] holding.answer ms; after that it did not take it, and what it still takes later is kept in」
     // 「[Opus 5.5] tookLate, so it is neither asked again nor sent to Sentry. A Sentry SDK's transport takes」
     // 「[Opus 5.5] no signal to stop a send, so the ask is not stopped: when it is taken after Sentry was」
-    // 「[Opus 5.5] already sent it, both have it.」
-    const taken = (envelope: E): Promise<boolean> =>
+    // 「[Opus 5.5] already sent it, both have it. Its place is given up when it is answered or its deadline」
+    // 「[Opus 5.5] passes: a node that never answers does not hold every later ask out.」
+    const taken = (envelope: E): Promise<boolean> => {
+      const free = place()
+      return typeof free === "function" ? asked(envelope, once(free)) : free.then((letGo) => asked(envelope, once(letGo)))
+    }
+    const asked = (envelope: E, letGo: () => void): Promise<boolean> =>
       new Promise((answered) => {
         let waited = true
         const timer = setTimeout(() => {
           waited = false
+          letGo()
           answered(false)
         }, holding.answer ?? 10_000)
         const took = async () => {
@@ -119,6 +163,8 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
           } catch {
             // 「[Opus 5.5] A node that cannot be reached is one that did not take it.」
             return false
+          } finally {
+            letGo()
           }
         }
         void took().then((yes) => {

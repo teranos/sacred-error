@@ -27,6 +27,10 @@ export type Reporting = {
 
 /** 「[Opus 5.5] Starts the client. It says whether anything leaves.」 */
 export function report(r: Reporting): boolean {
+  // 「[Opus 5.5] CodeRabbit on sacred-error #28: a client disabled or replaced kept its storage listener, and」
+  // 「[Opus 5.5] could still take another page's record and send it. The one before stops looking.」
+  retire?.()
+  retire = undefined
   const node = r.node?.trim() ?? ""
   const dsn = r.dsn.trim() || node
   if (!dsn) {
@@ -75,14 +79,30 @@ function kept(node: string, holding: Holding): Holding {
     // 「[Opus 5.5] Error waited up to a second hold. A page that holds anything writes its record each retry, and」
     // 「[Opus 5.5] a hidden one at least once a minute, so one unwritten for 2 minutes is a closed or frozen page;」
     // 「[Opus 5.5] a frozen one that wakes finds it taken and lets go of it.」
-    store = keptIn(storage, node, Math.min(holding.hold, TAKEN_AFTER), Date.now, (heard) =>
-      globalThis.addEventListener?.("storage", (event) => heard((event as StorageEvent).key)),
-    )
+    let retired = false
+    let listening: ((event: Event) => void) | undefined
+    const kept = keptIn(storage, node, Math.min(holding.hold, TAKEN_AFTER), Date.now, (heard) => {
+      listening = (event) => heard((event as StorageEvent).key)
+      globalThis.addEventListener?.("storage", listening)
+    })
+    // 「[Opus 5.5] Retired, it takes no other page's record; what this client already holds it still keeps.」
+    store = {
+      load: () => (retired ? { held: [] } : kept.load()),
+      save: (held) => kept.save(held),
+      watch: (changed) => kept.watch?.(() => retired || changed()),
+    }
+    retire = () => {
+      retired = true
+      if (listening) globalThis.removeEventListener?.("storage", listening)
+    }
   } catch {
     store = undefined
   }
   return store ? { ...holding, store } : holding
 }
+
+/** 「[Opus 5.5] Ends the current client's looking at other pages' records.」 */
+let retire: (() => void) | undefined
 
 const LEVEL: Record<Severity, Sentry.SeverityLevel> = { info: "info", warn: "warning", error: "error", panic: "fatal" }
 

@@ -411,3 +411,31 @@ test("a page open before another wrote its record hears of it, and takes it once
   expect(open.toSentry).toEqual([])
   expect(storage.length).toBe(0)
 })
+
+// 「[Opus 5.5] CodeRabbit on sacred-error #28: "With 96 persisted errors already past their hold, this starts 96 asks before any response settles. In `@sentry/browser` 10.73.0, the default fetch transport admits 40 requests. Overflow returns `{}` without sending a request."」
+test("96 held past their hold, a node back and a transport that takes 40 at a time: the node gets all 96, Sentry none", async () => {
+  const storage = aStorage()
+  const first = aPair(async () => 503, undefined, undefined, (now) => keptIn(storage, NODE, 120_000, now))
+  for (let i = 0; i < 96; i++) await first.sending.send(anError(`E${i}`))
+  // 「[Opus 5.5] As @sentry/browser's fetch transport: past 40 in flight it answers {}, and sends nothing.」
+  let inFlight = 0
+  const took: string[] = []
+  const next = aPair(
+    async (title) => {
+      if (inFlight >= 40) return undefined as unknown as number
+      inFlight++
+      await new Promise((r) => setTimeout(r, 2))
+      inFlight--
+      took.push(title)
+      return 200
+    },
+    undefined,
+    undefined,
+    (now) => keptIn(storage, NODE, 120_000, now),
+    300_000,
+  )
+  await next.step()
+  for (let i = 0; i < 50 && took.length < 96; i++) await next.settle()
+  expect(new Set(took).size).toBe(96)
+  expect(next.toSentry).toEqual([])
+})
