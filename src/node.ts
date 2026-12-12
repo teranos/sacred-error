@@ -181,7 +181,19 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
           if (!held.includes(first)) continue
           if (first.since > now() - holding.hold) break
           takeOff(first)
-          await toSentry(first.envelope)
+          // 「[Opus 5.5] CodeRabbit on QNTX-Web #164: awaited, a send that never settled held every later one.」
+          // 「[Opus 5.5] Not waited for: the transport's own flush, which a flush ends with, waits for it.」
+          void toSentry(first.envelope)
+          // 「[Opus 5.5] CodeRabbit on QNTX-Web #164: asked one after another, each past its hold waited out the」
+          // 「[Opus 5.5] answer deadline of every one before it. The node has just refused: all of them past their」
+          // 「[Opus 5.5] hold are asked at once, and each it refuses goes to Sentry.」
+          const due = held.filter((one) => one.since <= now() - holding.hold)
+          const answers = await Promise.all(due.map((one) => taken(one.envelope)))
+          keep()
+          due.forEach((one, at) => {
+            if (!takeOff(one)) return
+            if (!answers[at]) void toSentry(one.envelope)
+          })
         }
       } finally {
         asking = false
