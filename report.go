@@ -52,6 +52,10 @@ type Reporting struct {
 	// 「[Opus 5.5] PerDay. A caller is the origin and the line of code that made the Error.」
 	// 「[Opus 5.5] Zero is no ceiling of a caller's own: the binary's alone holds.」
 	PerCaller int
+	// "QNTX can distribute error sentry projects because everything gets sent there anyways"
+	// 「[Opus 5.5] Projects is where an Error of a source goes instead of DSN: its own Sentry project.」
+	// 「[Opus 5.5] An Error whose source has none goes to DSN. One budget holds for all of them.」
+	Projects map[string]string
 }
 
 // 「[Opus 5.5] ceilingTag is on the last report a caller sends in a day: what it fails」
@@ -75,6 +79,8 @@ type reporter struct {
 	ids       map[string]bool
 	byCaller  map[callerKey]*caller
 	send      func(*sentry.Event)
+	// 「[Opus 5.5] projects sends an Error of a source to its own project; a source not in it goes by send.」
+	projects map[string]func(*sentry.Event)
 	// 「[Opus 5.5] toNode hands one event to the node and says whether the node took it; nil is no node.」
 	toNode func(*sentry.Event) bool
 	// 「[Opus 5.5] goes runs a hand-over to the node away from the one who showed the Error.」
@@ -99,6 +105,8 @@ type caller struct {
 var (
 	reportingMu sync.Mutex
 	current     *reporter
+	// 「[Opus 5.5] projectClients are the clients of Reporting.Projects, flushed with the binary's own.」
+	projectClients []*sentry.Client
 )
 
 // 「[Opus 5.5] Report starts the binary's Sentry client. An error event that did not come」
@@ -114,6 +122,23 @@ func Report(r Reporting) error {
 		}
 	}
 	made := newReporter(time.Now, r.PerDay, r.PerCaller, func(e *sentry.Event) { sentry.CaptureEvent(e) })
+	var clients []*sentry.Client
+	for source, dsn := range r.Projects {
+		if dsn == "" {
+			continue
+		}
+		options := r.client()
+		options.Dsn = dsn
+		// 「[Opus 5.5] A project of a source is sent its Errors, and nothing else of this binary.」
+		options.EnableLogs, options.EnableTracing, options.TracesSampleRate = false, false, 0
+		client, err := sentry.NewClient(options)
+		if err != nil {
+			return Wrapf(err, "the Sentry project of %s did not start", source)
+		}
+		hub := sentry.NewHub(client, sentry.NewScope())
+		made.projects[source] = func(e *sentry.Event) { hub.CaptureEvent(e) }
+		clients = append(clients, client)
+	}
 	if r.Node != "" {
 		toNode, err := r.nodeSender()
 		if err != nil {
@@ -124,6 +149,7 @@ func Report(r Reporting) error {
 	reportingMu.Lock()
 	defer reportingMu.Unlock()
 	current = made
+	projectClients = clients
 	return nil
 }
 
@@ -210,7 +236,8 @@ func onlyShown(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 
 func newReporter(now func() time.Time, perDay, perCaller int, send func(*sentry.Event)) *reporter {
 	return &reporter{now: now, perDay: perDay, perCaller: perCaller, ids: map[string]bool{}, byCaller: map[callerKey]*caller{}, send: send,
-		goes: func(f func()) { go f() }, handing: make(chan struct{}, nodeHandings)}
+		projects: map[string]func(*sentry.Event){},
+		goes:     func(f func()) { go f() }, handing: make(chan struct{}, nodeHandings)}
 }
 
 // 「[Opus 5.5] callerKey is the origin and the line of code that made the Error, as the two」
@@ -302,7 +329,11 @@ func (r *reporter) toSentry(shown Error, event *sentry.Event) bool {
 	if last {
 		event.Tags[ceilingTag] = "this caller reports no more today; what it fails after this is counted, not sent"
 	}
-	r.send(event)
+	if project := r.projects[shown.Source()]; project != nil {
+		project(event)
+	} else {
+		r.send(event)
+	}
 	return true
 }
 
@@ -399,4 +430,13 @@ func (r *reporter) withheldBy() map[string]int {
 }
 
 // 「[Opus 5.5] Flush waits up to timeout for what was reported to leave.」
-func Flush(timeout time.Duration) bool { return sentry.Flush(timeout) }
+func Flush(timeout time.Duration) bool {
+	reportingMu.Lock()
+	clients := projectClients
+	reportingMu.Unlock()
+	flushed := sentry.Flush(timeout)
+	for _, client := range clients {
+		flushed = client.Flush(timeout) && flushed
+	}
+	return flushed
+}

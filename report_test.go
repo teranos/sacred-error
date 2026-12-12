@@ -173,3 +173,26 @@ func TestTheNodeFirstAndSentryOnlyWhenTheNodeCannot(t *testing.T) {
 		})
 	}
 }
+
+// "QNTX can distribute error sentry projects because everything gets sent there anyways"
+// 「[Opus 5.5] An Error of a source with a project of its own goes to that project, any other to DSN,」
+// 「[Opus 5.5] and one budget holds for all of them.」
+func TestAnErrorGoesToTheProjectOfItsSource(t *testing.T) {
+	day := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	var node, island []*sentry.Event
+	r := newReporter(func() time.Time { return day }, 3, 0, func(e *sentry.Event) { node = append(node, e) })
+	r.projects["island"] = func(e *sentry.Event) { island = append(island, e) }
+
+	origins := map[string]*Origin{"island": From("island"), "qntx": From("qntx")}
+	failed := func(source, title string) Error {
+		return origins[source].Make(What{Severity: Err, Context: Context{Surface: "fleet"}, Title: title})
+	}
+	r.shown(failed("island", "one"), nil)
+	r.shown(failed("qntx", "two"), nil)
+	r.shown(failed("island", "three"), nil)
+	r.shown(failed("island", "four"), nil)
+
+	assert.Len(t, island, 2)
+	assert.Len(t, node, 1)
+	assert.Equal(t, 1, r.withheld, "the binary's one budget of 3 holds across projects")
+}
