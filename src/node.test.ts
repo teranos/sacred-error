@@ -87,16 +87,15 @@ test("what the node takes after a flush took the one asked is not another taken 
   let asked = 0
   const { sending, toNode, toSentry, calls, step, settle } = aPair(async () => {
     asked += 1
-    // 「[Opus 5.5] A refused twice, B held behind it, then the next retry's ask for A waits while a flush takes both.」
+    // 「[Opus 5.5] A and B each refused as they come, then the retry's ask for A waits while a flush takes both.」
     if (asked === 3) return new Promise<number>((r) => (answer = r))
-    return asked <= 2 ? 503 : 200
+    return asked <= 2 || asked === 4 ? 503 : 200
   })
   await sending.send(anError("A"))
   await sending.send(anError("B"))
-  await step()
   calls.shift()?.()
   await settle()
-  expect(asked).toBe(3)
+  expect(asked).toBe(4)
   const flushed = sending.flush()
   answer(200)
   await flushed
@@ -213,7 +212,8 @@ test("a flush during a round of asking again waits for it: what the round gets t
 test("a flush after one that ran out of time waits for what that one is still handing over", async () => {
   let answer: (status: number) => void = () => {}
   const { sending, toNode, toSentry } = aPair(() =>
-    toNode.length === 2 ? new Promise((r) => (answer = r)) : Promise.resolve(503),
+    // 「[Opus 5.5] A and B refused as they come; the flush's ask for A is not answered in time.」
+    toNode.length === 3 ? new Promise((r) => (answer = r)) : Promise.resolve(503),
   )
   await sending.send(anError("A"))
   await sending.send(anError("B"))
@@ -235,6 +235,7 @@ test("a round of asking again begun while a flush waits for a first send is wait
   await settle()
   const flushed = sending.flush()
   await settle()
+  // 「[Opus 5.5] The round begins while B's first send still asks, so it asks A alone.」
   calls.shift()?.()
   await settle()
   answers[1]?.(503)
@@ -242,11 +243,9 @@ test("a round of asking again begun while a flush waits for a first send is wait
   answers[2]?.(200)
   await settle()
   answers[3]?.(503)
-  await settle()
-  answers[4]?.(503)
   expect(await flushed).toBe(true)
-  // 「[Opus 5.5] The round, once the node took A, asks B; the flush, once the round is done, asks B once more.」
-  expect(toNode).toEqual(["A", "B", "A", "B", "B"])
+  // 「[Opus 5.5] The flush, once the round that got A taken is done, asks B once more.」
+  expect(toNode).toEqual(["A", "B", "A", "B"])
   expect(toSentry).toEqual(["B"])
 })
 
@@ -369,6 +368,46 @@ test("one that waited behind a refused one is asked before Sentry gets it, and t
   await sending.send(anError("B"))
   while (calls.length > 0 && toSentry.length === 0) await step()
   expect(toSentry).toEqual(["A"])
-  expect(toNode.at(-1)).toBe("B")
+  // 「[Opus 5.5] B is asked as it comes, and taken, not held behind A.」
+  expect(toNode.slice(0, 2)).toEqual(["A", "B"])
   expect(toSentry).not.toContain("B")
+})
+
+// 「[Opus 5.5] CodeRabbit on QNTX-Web #164: "An Error the node would accept can therefore wait until the oldest Error's hold expires."」
+test("one the node refused once and takes later is taken at the next retry, not after the one before it is past its hold", async () => {
+  let bAsked = 0
+  const { sending, toNode, toSentry, step, now } = aPair(async (title) => {
+    if (title === "A") return 503
+    bAsked += 1
+    return bAsked === 1 ? 503 : 200
+  })
+  await sending.send(anError("A"))
+  await sending.send(anError("B"))
+  await step()
+  expect(now()).toBe(15_000)
+  expect(toNode.filter((title) => title === "B")).toEqual(["B", "B"])
+  expect(toSentry).toEqual([])
+})
+
+// 「[Opus 5.5] CodeRabbit on QNTX-Web #164: "A page that opens before another page of the same origin saves a refused Error never reads that record."」
+test("a page open before another wrote its record hears of it, and takes it once that record is quiet", async () => {
+  const storage = aStorage()
+  const heard: Array<(key: string | null) => void> = []
+  const listen = (call: (key: string | null) => void) => void heard.push(call)
+  // 「[Opus 5.5] The open page starts first, with nothing stored; the other writes a record after, then is gone.」
+  const open = aPair(async () => 200, undefined, undefined, (now) => keptIn(storage, NODE, 120_000, now, listen))
+  await open.settle()
+  expect(open.calls.length).toBe(0)
+  const closed = aPair(async () => 503, undefined, undefined, (now) => keptIn(storage, NODE, 120_000, now))
+  await closed.sending.send(anError("A"))
+  for (const call of heard) call(storage.key(0))
+  expect(open.calls.length).toBe(1)
+  // 「[Opus 5.5] Another write heard sets no second look.」
+  for (const call of heard) call(storage.key(0))
+  expect(open.calls.length).toBe(1)
+  while (open.calls.length > 0 && open.toNode.length === 0) await open.step()
+  expect(open.toNode).toEqual(["A"])
+  expect(open.now()).toBe(135_000)
+  expect(open.toSentry).toEqual([])
+  expect(storage.length).toBe(0)
 })

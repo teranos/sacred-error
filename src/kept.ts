@@ -21,6 +21,8 @@ export type Saved = { own: Stored[]; unkept: Stored[] }
 export type Store = {
   load(): Loaded
   save(held: Stored[]): Saved
+  /** 「[Opus 5.5] Calls changed when another page writes or takes a record, so an open page looks again.」 */
+  watch?(changed: () => void): void
 }
 
 /** 「[Opus 5.5] What of the page's storage is used: localStorage has it.」 */
@@ -66,7 +68,14 @@ function aRecord(said: unknown): said is Record_ {
  * 「[Opus 5.5] ms, a page that is closed, or frozen. A frozen page that wakes finds its record taken, and lets」
  * 「[Opus 5.5] go of what was in it: one page sends each Error, never two.」
  */
-export function keptIn(storage: Keeping, node: string, stale: number, now: () => number = Date.now): Store {
+export function keptIn(
+  storage: Keeping,
+  node: string,
+  stale: number,
+  now: () => number = Date.now,
+  // 「[Opus 5.5] How the page hears of another's write: the window's storage event, which says the key.」
+  listen?: (heard: (key: string | null) => void) => void,
+): Store {
   const mine = `${PREFIX}${now().toString(36)}-${Math.random().toString(36).slice(2)}`
   /** 「[Opus 5.5] What was last written under mine: what another page has, if it took mine.」 */
   let written = new Set<Stored>()
@@ -85,6 +94,11 @@ export function keptIn(storage: Keeping, node: string, stale: number, now: () =>
   }
 
   return {
+    watch(changed) {
+      listen?.((key) => {
+        if (key === null || (key.startsWith(PREFIX) && key !== mine)) changed()
+      })
+    },
     load() {
       const taken: Stored[] = []
       const keys: string[] = []

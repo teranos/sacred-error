@@ -61,15 +61,23 @@ export function report(r: Reporting): boolean {
 /**
  * 「[Opus 5.5] A page keeps what it holds in its origin's localStorage, so a hidden tab, a closed one or a」
  * 「[Opus 5.5] killed app does not end it: the next page goes on with it. A record no page has written for」
- * 「[Opus 5.5] the hold is one whose page is gone. Where localStorage cannot be used, nothing is kept.」
+ * 「[Opus 5.5] 2 minutes, or the hold if shorter, is one whose page is gone. Where localStorage cannot be used, nothing is kept.」
  */
+const TAKEN_AFTER = 120_000
+
 function kept(node: string, holding: Holding): Holding {
   if (holding.store || holding.hold <= 0) return holding
   let store: Store | undefined
   try {
     const storage = globalThis.localStorage
     void storage.length
-    store = keptIn(storage, node, holding.hold)
+    // 「[Opus 5.5] CodeRabbit on QNTX-Web #164: taken over only once unwritten for the hold, a closed page's」
+    // 「[Opus 5.5] Error waited up to a second hold. A page that holds anything writes its record each retry, and」
+    // 「[Opus 5.5] a hidden one at least once a minute, so one unwritten for 2 minutes is a closed or frozen page;」
+    // 「[Opus 5.5] a frozen one that wakes finds it taken and lets go of it.」
+    store = keptIn(storage, node, Math.min(holding.hold, TAKEN_AFTER), Date.now, (heard) =>
+      globalThis.addEventListener?.("storage", (event) => heard((event as StorageEvent).key)),
+    )
   } catch {
     store = undefined
   }
