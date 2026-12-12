@@ -486,3 +486,23 @@ test("96 past their hold that the node refuses all reach a Sentry transport that
   for (let i = 0; i < 50 && took.length < 96; i++) await next.settle()
   expect(new Set(took).size).toBe(96)
 })
+
+// 「[Opus 5.5] CodeRabbit on sacred-error #28: "At Line 251, fallback errors leave `held` before they get a Sentry place. `keep()` then removes them from storage."」
+test("one past its hold still waiting for a place with Sentry stays kept, so a page closed then does not lose it", async () => {
+  const storage = aStorage()
+  const first = aPair(async () => 503, undefined, undefined, (now) => keptIn(storage, NODE, 120_000, now))
+  for (let i = 0; i < 30; i++) await first.sending.send(anError(`E${i}`))
+  const next = aPair(
+    async () => 503,
+    () => new Promise<number>(() => {}),
+    undefined,
+    (now) => keptIn(storage, NODE, 120_000, now),
+    300_000,
+  )
+  await next.step()
+  await next.settle()
+  // 「[Opus 5.5] 10 went to Sentry, which never answers; 20 wait for a place, and the page is closed now.」
+  expect(next.toSentry.length).toBe(10)
+  const kept = [...Array(storage.length).keys()].flatMap((i) => JSON.parse(storage.getItem(storage.key(i) ?? "") ?? "{}").held ?? [])
+  expect(kept.length).toBe(20)
+})
