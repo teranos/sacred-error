@@ -506,3 +506,40 @@ test("one past its hold still waiting for a place with Sentry stays kept, so a p
   const kept = [...Array(storage.length).keys()].flatMap((i) => JSON.parse(storage.getItem(storage.key(i) ?? "") ?? "{}").held ?? [])
   expect(kept.length).toBe(20)
 })
+
+// 「[Opus 5.5] CodeRabbit on sacred-error #28: "At Line 364, `flush()` snapshots `falling` before it waits for the」
+// 「[Opus 5.5] retry round." A flush called while a round asks the node waits for what that round then sends Sentry,」
+// 「[Opus 5.5] and does not say all left before it has.」
+test("a flush called while a round asks waits for the Sentry sends that round starts", async () => {
+  const storage = aStorage()
+  const first = aPair(async () => 503, undefined, undefined, (now) => keptIn(storage, NODE, 120_000, now))
+  for (let i = 0; i < 30; i++) await first.sending.send(anError(`E${i}`))
+  const refuse: Array<() => void> = []
+  let open: () => void = () => {}
+  const gate = new Promise<void>((r) => (open = r))
+  const next = aPair(
+    () => new Promise<number>((r) => refuse.push(() => r(503))),
+    async () => {
+      await gate
+      return 200
+    },
+    undefined,
+    (now) => keptIn(storage, NODE, 120_000, now),
+    300_000,
+  )
+  next.calls.shift()?.()
+  await next.settle()
+  expect(refuse.length).toBeGreaterThan(0)
+  let flushedAs: boolean | undefined
+  const flushed = next.sending.flush().then((all) => (flushedAs = all))
+  while (refuse.length > 0) {
+    refuse.splice(0).forEach((r) => r())
+    await next.settle()
+  }
+  expect(next.toSentry.length).toBe(10)
+  expect(flushedAs).toBeUndefined()
+  open()
+  await flushed
+  expect(flushedAs).toBe(true)
+  expect(next.toSentry.length).toBe(30)
+})

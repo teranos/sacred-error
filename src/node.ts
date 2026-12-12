@@ -366,7 +366,12 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
           await Promise.allSettled(before)
           // 「[Opus 5.5] A round begun while this waited is waited for too. Nothing runs between this and the」
           // 「[Opus 5.5] splice below, so no round is asking what the flush takes.」
-          while (asking) await round.catch(() => {})
+          // 「[Opus 5.5] CodeRabbit on sacred-error #28: what such a round sends Sentry is waited for as well, and」
+          // 「[Opus 5.5] a round it lets begin, until neither goes.」
+          while (asking || falling.size > 0) {
+            await round.catch(() => {})
+            await Promise.allSettled([...falling])
+          }
           if (store) {
             asking = true
             round = offering()
