@@ -96,8 +96,7 @@ export class SacredErrorElement extends HTMLElement {
     if (event.key === "Escape" && !this.hidden) this.#dismiss()
   }
 
-  /* Hiding, not destroying. The same element comes back for the same id, so
-     a failure that is dismissed is still recoverable from the log. */
+  /* Dismissed, it hides and says so: the host takes it out. */
   #dismiss() {
     this.hidden = true
     this.dispatchEvent(new CustomEvent("dismissed", { detail: this.#error }))
