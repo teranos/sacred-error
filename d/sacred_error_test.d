@@ -364,6 +364,10 @@ void aDsnSaysWhereToPost()
     assert(holds(into[0 .. m.header(into[])], dsn[0 .. n]), "the DSN is not on the opening line");
     static immutable string[7] no = ["", "sentry.invalid/42", "https://sentry.invalid/42", "https://key", "https://k\"\x40h/1",
                                      "https://k\x40h/ix/sentry/", "https://k\x40h/ix/sentry/one"];
+    // 「[Opus 5.5] A mount with a query or a fragment in it would put the address outside the path.」
+    static immutable string[2] cut = ["https://k\x40h/m#x/1", "https://k\x40h/m?x/1"];
+    foreach (text; cut)
+        assert(!readDsn(text).ok, "a mount that is no path was read as one");
     foreach (text; no)
         assert(!readDsn(text).ok, "what is no DSN was read as one");
     static assert(!readDsn("").ok);
