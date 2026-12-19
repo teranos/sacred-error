@@ -349,7 +349,21 @@ void aDsnSaysWhereToPost()
     auto h = into[0 .. d.header(into[])];
     assert(holds(h, dsn[0 .. n]) && h[$ - 1] == '\n', "the DSN is not on the opening line");
     assert(d.url(into[0 .. 5]) == 0, "an address was cut");
-    static immutable string[5] no = ["", "sentry.invalid/42", "https://sentry.invalid/42", "https://key", "https://k\"\x40h/1"];
+    // "Everything that sends to sentry needs to come under centralised management"
+    // 「[Opus 5.5] A DSN with a path: Sentry's rule is that the last segment is the project and what」
+    // 「[Opus 5.5] is before it the mount, which the address keeps. A node takes errors so.」
+    n = 0;
+    foreach (part; 0 .. 3)
+        foreach (c; part == 0 ? "https://ground" : part == 1 ? "\x40" : "node.invalid/ix/sentry/1")
+            dsn[n++] = c;
+    auto m = readDsn(dsn[0 .. n]);
+    assert(m.ok, "a DSN with a mount was not read");
+    assert(eq(m.host, "node.invalid"), m.host);
+    assert(eq(m.project, "1"), m.project);
+    assert(eq(into[0 .. m.url(into[])], "https://node.invalid/ix/sentry/api/1/envelope/"));
+    assert(holds(into[0 .. m.header(into[])], dsn[0 .. n]), "the DSN is not on the opening line");
+    static immutable string[7] no = ["", "sentry.invalid/42", "https://sentry.invalid/42", "https://key", "https://k\"\x40h/1",
+                                     "https://k\x40h/ix/sentry/", "https://k\x40h/ix/sentry/one"];
     foreach (text; no)
         assert(!readDsn(text).ok, "what is no DSN was read as one");
     static assert(!readDsn("").ok);
