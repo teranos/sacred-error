@@ -87,6 +87,10 @@ type reporter struct {
 	goes func(func())
 	// 「[Opus 5.5] handing holds a place for each hand-over under way.」
 	handing chan struct{}
+	// 「[Fable 5.2] under counts the hand-overs under way, and idle is closed when the last of them is over:」
+	// 「[Fable 5.2] Flush waits on it.」
+	under int
+	idle  chan struct{}
 }
 
 // 「[Opus 5.5] nodeHandings is how many hand-overs to the node may be under way at once. Past」
@@ -296,13 +300,51 @@ func (r *reporter) shown(shown Error, cause error) bool {
 	default:
 		return r.toSentry(shown, event)
 	}
+	r.begun()
 	r.goes(func() {
+		defer r.over()
 		defer func() { <-r.handing }()
 		if !r.toNode(event) {
 			r.toSentry(shown, event)
 		}
 	})
 	return true
+}
+
+func (r *reporter) begun() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.under == 0 {
+		r.idle = make(chan struct{})
+	}
+	r.under++
+}
+
+func (r *reporter) over() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.under--
+	if r.under == 0 {
+		close(r.idle)
+	}
+}
+
+// 「[Fable 5.2] handed waits up to timeout for the hand-overs under way to be over, and says whether they are.」
+func (r *reporter) handed(timeout time.Duration) bool {
+	r.mu.Lock()
+	under, idle := r.under, r.idle
+	r.mu.Unlock()
+	if under == 0 {
+		return true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-idle:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 // 「[Opus 5.5] toSentry sends to Sentry within today's budget and the caller's ceiling, and」
@@ -430,13 +472,18 @@ func (r *reporter) withheldBy() map[string]int {
 }
 
 // 「[Opus 5.5] Flush waits up to timeout for what was reported to leave.」
+// 「[Fable 5.2] What was handed to the node first: one the node did not take goes to Sentry, which is flushed」
+// 「[Fable 5.2] after, in what is left of timeout.」
 func Flush(timeout time.Duration) bool {
+	until := time.Now().Add(timeout)
 	reportingMu.Lock()
-	clients := projectClients
+	r, clients := current, projectClients
 	reportingMu.Unlock()
-	flushed := sentry.Flush(timeout)
+	handed := r == nil || r.handed(timeout)
+	left := max(time.Until(until), 0)
+	flushed := sentry.Flush(left)
 	for _, client := range clients {
-		flushed = client.Flush(timeout) && flushed
+		flushed = client.Flush(left) && flushed
 	}
-	return flushed
+	return handed && flushed
 }

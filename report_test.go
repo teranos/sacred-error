@@ -174,6 +174,49 @@ func TestTheNodeFirstAndSentryOnlyWhenTheNodeCannot(t *testing.T) {
 	}
 }
 
+// "The ERROR is never collapsed, dropped, swallowed, truncated or suppressed;"
+// 「[Fable 5.2] A binary that flushes and then stops, as a Lambda is frozen once it has answered, has handed」
+// 「[Fable 5.2] the node its Error by then: Flush is not over while the hand-over is under way.」
+func TestFlushWaitsForWhatWasHandedToTheNode(t *testing.T) {
+	asked, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(asked)
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			close(release)
+		}
+	})
+	nodeDSN := "http://ag@" + strings.TrimPrefix(server.URL, "http://") + "/ix/sentry/1"
+	require.NoError(t, Report(Reporting{Node: nodeDSN, DSN: "https://tim@example.com/1", Transport: &sentry.MockTransport{}, PerDay: 100}))
+	t.Cleanup(func() {
+		sentry.CurrentHub().BindClient(nil)
+		reportingMu.Lock()
+		current = nil
+		reportingMu.Unlock()
+	})
+
+	require.True(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "hooks"}, Title: "the hook did not register"}), nil))
+	<-asked
+	assert.False(t, Flush(50*time.Millisecond), "Flush said it had left while the node was still being handed it")
+
+	flushed := make(chan bool)
+	go func() { flushed <- Flush(10 * time.Second) }()
+	select {
+	case <-flushed:
+		t.Fatal("Flush was over while the node was still being handed it")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	released = true
+	assert.True(t, <-flushed, "the node took it, and Flush said it had not left")
+	assert.True(t, Flush(time.Second), "nothing is under way, and Flush said something had not left")
+}
+
 // "QNTX can distribute error sentry projects because everything gets sent there anyways"
 // 「[Opus 5.5] An Error of a source with a project of its own goes to that project, any other to DSN,」
 // 「[Opus 5.5] and one budget holds for all of them.」
