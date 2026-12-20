@@ -1,6 +1,7 @@
 package sacred
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,7 +23,8 @@ import (
 func TestABinarySpendsOnlyItsOwnBudget(t *testing.T) {
 	day := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 	var sent []*sentry.Event
-	r := newReporter(func() time.Time { return day }, 2, 0, func(e *sentry.Event) { sent = append(sent, e) })
+	r := newReporter(func() time.Time { return day }, 2, 0, func(e *sentry.Event) bool { sent = append(sent, e); return true })
+	r.goes = func(f func()) { f() }
 
 	failed := func() Error {
 		return here.Make(What{Severity: Err, Context: Context{Surface: "fleet"}, Title: "failed"})
@@ -52,7 +54,7 @@ func TestOnlyWhatWasShownLeavesAndOnceByItsId(t *testing.T) {
 	t.Cleanup(func() {
 		sentry.CurrentHub().BindClient(nil)
 		reportingMu.Lock()
-		current = nil
+		current, retired = nil, nil
 		reportingMu.Unlock()
 	})
 
@@ -73,6 +75,7 @@ func TestOnlyWhatWasShownLeavesAndOnceByItsId(t *testing.T) {
 	assert.False(t, Shown(told(Info, "the key is already held"), nil), "an info is no error")
 	assert.True(t, Shown(seen, New("the store is gone")))
 	assert.False(t, Shown(seen, New("the store is gone")), "the same failure shown twice is one report")
+	require.True(t, Flush(5*time.Second), "the transport took it, and Flush said it did not leave")
 	events := transport.Events()
 	require.Len(t, events, 1)
 	assert.Equal(t, "the schedule did not save", events[0].Message, "the issue reads as the person saw it")
@@ -87,7 +90,8 @@ func TestOnlyWhatWasShownLeavesAndOnceByItsId(t *testing.T) {
 func TestACallerSpendsOnlyItsOwnCeiling(t *testing.T) {
 	day := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 	var sent []*sentry.Event
-	r := newReporter(func() time.Time { return day }, 100, 2, func(e *sentry.Event) { sent = append(sent, e) })
+	r := newReporter(func() time.Time { return day }, 100, 2, func(e *sentry.Event) bool { sent = append(sent, e); return true })
+	r.goes = func(f func()) { f() }
 
 	spamming := func() Error {
 		return here.Make(What{Severity: Err, Context: Context{Surface: "vault"}, Title: "the notes were not read"})
@@ -116,7 +120,8 @@ func TestACallerSpendsOnlyItsOwnCeiling(t *testing.T) {
 func TestTwoCallersAreTwoWhateverTheirNames(t *testing.T) {
 	day := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 	sent := 0
-	r := newReporter(func() time.Time { return day }, 100, 1, func(*sentry.Event) { sent++ })
+	r := newReporter(func() time.Time { return day }, 100, 1, func(*sentry.Event) bool { sent++; return true })
+	r.goes = func(f func()) { f() }
 	made := func(origin, location string) Error {
 		return From(origin).Make(What{Severity: Err, Context: Context{Surface: "vault"}, Title: "failed", Location: location})
 	}
@@ -158,7 +163,7 @@ func TestTheNodeFirstAndSentryOnlyWhenTheNodeCannot(t *testing.T) {
 			t.Cleanup(func() {
 				sentry.CurrentHub().BindClient(nil)
 				reportingMu.Lock()
-				current = nil
+				current, retired = nil, nil
 				reportingMu.Unlock()
 			})
 			reportingMu.Lock()
@@ -183,8 +188,9 @@ func TestTheNodeFirstAndSentryOnlyWhenTheNodeCannot(t *testing.T) {
 func TestAnErrorGoesToTheProjectOfItsSource(t *testing.T) {
 	day := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
 	var node, island []*sentry.Event
-	r := newReporter(func() time.Time { return day }, 3, 0, func(e *sentry.Event) { node = append(node, e) })
-	r.projects["island"] = func(e *sentry.Event) { island = append(island, e) }
+	r := newReporter(func() time.Time { return day }, 3, 0, func(e *sentry.Event) bool { node = append(node, e); return true })
+	r.goes = func(f func()) { f() }
+	r.projects["island"] = func(e *sentry.Event) bool { island = append(island, e); return true }
 
 	origins := map[string]*Origin{"island": From("island"), "qntx": From("qntx")}
 	failed := func(source, title string) Error {
@@ -220,7 +226,7 @@ func TestFlushWaitsForTheNodeToTakeWhatWasHanded(t *testing.T) {
 	t.Cleanup(func() {
 		sentry.CurrentHub().BindClient(nil)
 		reportingMu.Lock()
-		current = nil
+		current, retired = nil, nil
 		reportingMu.Unlock()
 	})
 
@@ -240,7 +246,7 @@ func TestFlushOfANodeAloneSaysWhatTheNodeTook(t *testing.T) {
 	require.NoError(t, Report(Reporting{Node: "http://ag@" + strings.TrimPrefix(server.URL, "http://") + "/ix/sentry/1", PerDay: 100}))
 	t.Cleanup(func() {
 		reportingMu.Lock()
-		current = nil
+		current, retired = nil, nil
 		reportingMu.Unlock()
 	})
 	assert.True(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: "the answer was not kept"}), nil))
@@ -254,7 +260,7 @@ func TestFlushOfANodeAloneSaysWhatTheNodeRefused(t *testing.T) {
 	require.NoError(t, Report(Reporting{Node: "http://ag@" + strings.TrimPrefix(server.URL, "http://") + "/ix/sentry/1", PerDay: 100}))
 	t.Cleanup(func() {
 		reportingMu.Lock()
-		current = nil
+		current, retired = nil, nil
 		reportingMu.Unlock()
 	})
 	assert.True(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: "the answer was not kept"}), nil))
@@ -273,7 +279,7 @@ func TestFlushWaitsWhileHandOversBeginAndLeavesNothingWaiting(t *testing.T) {
 	require.NoError(t, Report(Reporting{Node: "http://ag@" + strings.TrimPrefix(server.URL, "http://") + "/ix/sentry/1", PerDay: 1000}))
 	t.Cleanup(func() {
 		reportingMu.Lock()
-		current = nil
+		current, retired = nil, nil
 		reportingMu.Unlock()
 	})
 	assert.True(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: "held"}), nil))
@@ -308,10 +314,10 @@ func TestAnErrorPastWhatTheNodeHoldsIsLostWithNoSentry(t *testing.T) {
 	require.NoError(t, Report(Reporting{Node: "http://ag@" + strings.TrimPrefix(server.URL, "http://") + "/ix/sentry/1", PerDay: 1000}))
 	t.Cleanup(func() {
 		reportingMu.Lock()
-		current = nil
+		current, retired = nil, nil
 		reportingMu.Unlock()
 	})
-	for i := range nodeHandings {
+	for i := range handings {
 		require.True(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: fmt.Sprint("held ", i)}), nil))
 	}
 	assert.False(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: "one past"}), nil),
@@ -319,4 +325,141 @@ func TestAnErrorPastWhatTheNodeHoldsIsLostWithNoSentry(t *testing.T) {
 	close(release)
 	assert.False(t, Flush(5*time.Second), "one was lost, and Flush said everything left")
 	assert.True(t, Flush(5*time.Second), "nothing was lost since, and Flush said something was")
+}
+
+// 「[Opus 5.5] nodeAt is the node's DSN on a test server.」
+func nodeAt(server *httptest.Server) string {
+	return "http://ag@" + strings.TrimPrefix(server.URL, "http://") + "/ix/sentry/1"
+}
+
+func reportedFor(t *testing.T, r Reporting) *reporter {
+	t.Helper()
+	require.NoError(t, Report(r))
+	t.Cleanup(func() {
+		sentry.CurrentHub().BindClient(nil)
+		reportingMu.Lock()
+		current, retired = nil, nil
+		reportingMu.Unlock()
+	})
+	reportingMu.Lock()
+	defer reportingMu.Unlock()
+	return current
+}
+
+// 「[Opus 5.5] Every Flush waiting on one the node refused says it did not leave: one Flush does not take it from another.」
+func TestEveryFlushWaitingSaysWhatWasLost(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+	r := reportedFor(t, Reporting{Node: nodeAt(server), PerDay: 100})
+	assert.True(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: "refused"}), nil))
+
+	said := make(chan bool, 2)
+	for range 2 {
+		go func() { said <- Flush(5 * time.Second) }()
+	}
+	require.Eventually(t, func() bool {
+		r.under.mu.Lock()
+		defer r.under.mu.Unlock()
+		return r.under.waiting[0] == 2
+	}, 5*time.Second, time.Millisecond, "the two Flush did not both wait")
+	close(release)
+	assert.False(t, <-said, "the node refused it, and one Flush said it left")
+	assert.False(t, <-said, "the node refused it, and the other Flush said it left")
+	assert.True(t, Flush(5*time.Second), "nothing was lost since, and Flush said something was")
+}
+
+// 「[Opus 5.5] drainTimed is a test's Transport that keeps how long each drain was given, and what it was sent.」
+type drainTimed struct {
+	*sentry.MockTransport
+	mu    sync.Mutex
+	given []time.Duration
+}
+
+func (d *drainTimed) Flush(timeout time.Duration) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.given = append(d.given, timeout)
+	return true
+}
+
+func (d *drainTimed) FlushWithContext(ctx context.Context) bool {
+	deadline, _ := ctx.Deadline()
+	return d.Flush(time.Until(deadline))
+}
+
+func (d *drainTimed) drains() []time.Duration {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]time.Duration{}, d.given...)
+}
+
+// 「[Opus 5.5] A node that does not answer takes no time from Sentry draining what it holds.」
+func TestASlowNodeTakesNoTimeFromSentry(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+	transport := &drainTimed{MockTransport: &sentry.MockTransport{}}
+	reportedFor(t, Reporting{Node: nodeAt(server), DSN: "https://tim@example.com/1", Transport: transport, PerDay: 100})
+
+	assert.True(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: "held"}), nil))
+	assert.False(t, Flush(300*time.Millisecond), "the node holds it, and Flush said it left")
+	drains := transport.drains()
+	require.Len(t, drains, 1, "Sentry was not drained")
+	assert.Greater(t, drains[0], 250*time.Millisecond, "the node took Sentry's time to drain")
+}
+
+// 「[Opus 5.5] After a Report names only a node, the Sentry of the Report before is still drained, and」
+// 「[Opus 5.5] nothing of this binary is sent by it.」
+func TestTheSentryOfAReportBeforeIsDrainedAndSentNothing(t *testing.T) {
+	before := &drainTimed{MockTransport: &sentry.MockTransport{}}
+	reportedFor(t, Reporting{DSN: "https://tim@example.com/1", Transport: before, PerDay: 100})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	t.Cleanup(server.Close)
+	require.NoError(t, Report(Reporting{Node: nodeAt(server), PerDay: 100}))
+
+	assert.True(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: "refused"}), nil))
+	assert.False(t, Flush(5*time.Second), "the node refused it and this Report has no Sentry, and Flush said it left")
+	assert.Empty(t, before.Events(), "the Sentry of the Report before was sent what this one showed")
+	assert.Len(t, before.drains(), 1, "the Sentry of the Report before was not drained")
+	reportingMu.Lock()
+	defer reportingMu.Unlock()
+	assert.Empty(t, retired, "the Report before was drained, and is still held")
+}
+
+// 「[Opus 5.5] Flush says an Error left only when Sentry answered that it took it.」
+func TestFlushSaysWhatSentryRefused(t *testing.T) {
+	var mu sync.Mutex
+	answer := http.StatusTooManyRequests
+	var took []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		took = append(took, r.URL.Path+" "+string(body))
+		w.WriteHeader(answer)
+	}))
+	t.Cleanup(server.Close)
+	reportedFor(t, Reporting{DSN: "http://tim@" + strings.TrimPrefix(server.URL, "http://") + "/1", PerDay: 100})
+
+	assert.True(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: "refused by sentry"}), nil))
+	assert.False(t, Flush(5*time.Second), "Sentry refused it, and Flush said it left")
+	mu.Lock()
+	answer = http.StatusOK
+	mu.Unlock()
+	assert.True(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: "taken by sentry"}), nil))
+	assert.True(t, Flush(5*time.Second), "Sentry took it, and Flush said it did not leave")
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, took, 2)
+	assert.Contains(t, took[0], "/api/1/envelope/")
+	assert.Contains(t, took[0], "refused by sentry")
+	assert.Contains(t, took[1], "taken by sentry")
 }

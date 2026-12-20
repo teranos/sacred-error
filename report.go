@@ -78,28 +78,29 @@ type reporter struct {
 	withheld  int
 	ids       map[string]bool
 	byCaller  map[callerKey]*caller
-	send      func(*sentry.Event)
+	// 「[Opus 5.5] send sends to the binary's own Sentry and says whether Sentry took it; nil is none.」
+	send func(*sentry.Event) bool
 	// 「[Opus 5.5] projects sends an Error of a source to its own project; a source not in it goes by send.」
-	projects map[string]func(*sentry.Event)
+	projects map[string]func(*sentry.Event) bool
+	// 「[Opus 5.5] clients are the Sentry clients send and projects capture through, and Flush drains: the same ones.」
+	clients []*sentry.Client
 	// 「[Opus 5.5] toNode hands one event to the node and says whether the node took it; nil is no node.」
 	toNode func(*sentry.Event) bool
-	// 「[Opus 5.5] goes runs a hand-over to the node away from the one who showed the Error.」
+	// 「[Opus 5.5] goes runs a hand-over away from the one who showed the Error.」
 	goes func(func())
 	// 「[Opus 5.5] handing holds a place for each hand-over under way.」
 	handing chan struct{}
 	// 「[Opus 5.5] under is the hand-overs under way, for Flush to wait them out: a binary that」
 	// 「[Opus 5.5] ends, or a Lambda frozen once it has answered, would otherwise drop what it handed.」
 	under *handOvers
-	// 「[Opus 5.5] sentry is whether the binary has a Sentry client of its own to flush: none, when it names only a node.」
-	sentry bool
 }
 
-// 「[Opus 5.5] nodeHandings is how many hand-overs to the node may be under way at once. Past」
-// 「[Opus 5.5] it the node is not keeping up, and the event goes to Sentry, as when it is down.」
-const nodeHandings = 64
+// 「[Opus 5.5] handings is how many hand-overs may be under way at once. Past it neither the」
+// 「[Opus 5.5] node nor Sentry is keeping up: the Error is lost, Shown says so, and Flush does.」
+const handings = 64
 
-// 「[Opus 5.5] nodeWaited is how long a hand-over waits for the node to answer.」
-const nodeWaited = 5 * time.Second
+// 「[Opus 5.5] answerWaited is how long one hand-over waits for the node, or Sentry, to answer.」
+const answerWaited = 5 * time.Second
 
 // 「[Opus 5.5] caller is what one caller reported today, and what was held back of it.」
 type caller struct {
@@ -110,8 +111,8 @@ type caller struct {
 var (
 	reportingMu sync.Mutex
 	current     *reporter
-	// 「[Opus 5.5] projectClients are the clients of Reporting.Projects, flushed with the binary's own.」
-	projectClients []*sentry.Client
+	// 「[Opus 5.5] retired are reporters a later Report took the place of, drained by Flush until they hold nothing.」
+	retired []*reporter
 )
 
 // 「[Opus 5.5] Report starts the binary's Sentry client. An error event that did not come」
@@ -121,56 +122,138 @@ func Report(r Reporting) error {
 	if r.DSN == "" && r.Node == "" {
 		return nil
 	}
+	// 「[Opus 5.5] A binary that names only a node has no Sentry of its own to send by.」
+	made := newReporter(time.Now, r.PerDay, r.PerCaller, nil)
 	if r.DSN != "" {
-		if err := sentry.Init(r.client()); err != nil {
+		answer, err := r.answering(r.DSN)
+		if err != nil {
+			return Wrap(err, "the DSN is no DSN")
+		}
+		options := r.client()
+		options.Transport = answer
+		if err := sentry.Init(options); err != nil {
 			return Wrap(err, "sentry did not start")
 		}
+		own := sentry.CurrentHub().Client()
+		made.send = capturing(own, answer, func() *sentry.Scope { return sentry.CurrentHub().Scope() })
+		made.clients = append(made.clients, own)
 	}
-	made := newReporter(time.Now, r.PerDay, r.PerCaller, func(e *sentry.Event) { sentry.CaptureEvent(e) })
-	made.sentry = r.DSN != ""
-	// 「[Opus 5.5] A binary that names only a node has no Sentry of its own to send by.」
-	if !made.sentry {
-		made.send = nil
-	}
-	var clients []*sentry.Client
 	for source, dsn := range r.Projects {
 		if dsn == "" {
 			continue
 		}
+		answer, err := r.answering(dsn)
+		if err != nil {
+			return Wrapf(err, "the Sentry project of %s is no DSN", source)
+		}
 		options := r.client()
 		options.Dsn = dsn
+		options.Transport = answer
 		// 「[Opus 5.5] A project of a source is sent its Errors, and nothing else of this binary.」
 		options.EnableLogs, options.EnableTracing, options.TracesSampleRate = false, false, 0
 		client, err := sentry.NewClient(options)
 		if err != nil {
 			return Wrapf(err, "the Sentry project of %s did not start", source)
 		}
-		hub := sentry.NewHub(client, sentry.NewScope())
-		made.projects[source] = func(e *sentry.Event) { hub.CaptureEvent(e) }
-		clients = append(clients, client)
+		scope := sentry.NewScope()
+		made.projects[source] = capturing(client, answer, func() *sentry.Scope { return scope })
+		made.clients = append(made.clients, client)
 	}
 	if r.Node != "" {
-		toNode, err := r.nodeSender()
+		toNode, err := r.poster(r.Node)
 		if err != nil {
-			return err
+			return Wrap(err, "the node's DSN is no DSN")
 		}
 		made.toNode = toNode
 	}
 	reportingMu.Lock()
 	defer reportingMu.Unlock()
+	// 「[Opus 5.5] What the reporter before took is still drained: its clients and its hand-overs are its own.」
+	if current != nil {
+		retired = append(retired, current)
+	}
 	current = made
-	projectClients = clients
 	return nil
 }
 
-// 「[Opus 5.5] nodeSender posts one event to the node as an envelope, the way Sentry's own」
-// 「[Opus 5.5] transport would, and says whether the node took it: a 2xx in time.」
-func (r Reporting) nodeSender() (func(*sentry.Event) bool, error) {
-	dsn, err := sentry.NewDsn(r.Node)
-	if err != nil {
-		return nil, Wrap(err, "the node's DSN is no DSN")
+// 「[Opus 5.5] answering sends what Shown made to Sentry itself and keeps, for each event, whether」
+// 「[Opus 5.5] Sentry took it: a queue that drops an event says nothing of which. What else the」
+// 「[Opus 5.5] client sends goes by inner. A client with a Transport of its own sends each event to」
+// 「[Opus 5.5] it while CaptureEvent runs, so what was kept is there once CaptureEvent returns.」
+type answering struct {
+	inner sentry.Transport
+	// 「[Opus 5.5] post is nil when a test's Transport takes the place of sending.」
+	post func(*sentry.Event) bool
+	mu   sync.Mutex
+	took map[sentry.EventID]bool
+}
+
+func (r Reporting) answering(dsn string) (*answering, error) {
+	answer := &answering{took: map[sentry.EventID]bool{}}
+	if r.Transport != nil {
+		answer.inner = r.Transport
+		return answer, nil
 	}
-	to := dsn.GetAPIURL().String()
+	post, err := r.poster(dsn)
+	if err != nil {
+		return nil, err
+	}
+	answer.inner, answer.post = sentry.NewHTTPTransport(), post
+	return answer, nil
+}
+
+func (a *answering) Configure(options sentry.ClientOptions) { a.inner.Configure(options) }
+
+func (a *answering) SendEvent(event *sentry.Event) {
+	if event.Tags[shownTag] != "true" {
+		a.inner.SendEvent(event)
+		return
+	}
+	took := true
+	if a.post == nil {
+		// 「[Opus 5.5] A test's Transport is where it is sent, and takes what it is given.」
+		a.inner.SendEvent(event)
+	} else {
+		took = a.post(event)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.took[event.EventID] = took
+}
+
+// 「[Opus 5.5] taken says, once, whether Sentry took the event of id: nil is one the client did not send.」
+func (a *answering) taken(id *sentry.EventID) bool {
+	if id == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	took := a.took[*id]
+	delete(a.took, *id)
+	return took
+}
+
+func (a *answering) Flush(timeout time.Duration) bool { return a.inner.Flush(timeout) }
+
+func (a *answering) FlushWithContext(ctx context.Context) bool { return a.inner.FlushWithContext(ctx) }
+
+func (a *answering) Close() { a.inner.Close() }
+
+// 「[Opus 5.5] capturing sends an event through client, as scope says, and says whether Sentry took it.」
+func capturing(client *sentry.Client, answer *answering, scope func() *sentry.Scope) func(*sentry.Event) bool {
+	return func(event *sentry.Event) bool {
+		return answer.taken(client.CaptureEvent(event, nil, scope()))
+	}
+}
+
+// 「[Opus 5.5] poster posts one event to a DSN as an envelope, the way Sentry's own transport」
+// 「[Opus 5.5] would, and says whether it was taken: a 2xx in time.」
+func (r Reporting) poster(to string) (func(*sentry.Event) bool, error) {
+	dsn, err := sentry.NewDsn(to)
+	if err != nil {
+		return nil, err
+	}
+	at := dsn.GetAPIURL().String()
 	auth := "Sentry sentry_version=7, sentry_client=sacred-error, sentry_key=" + dsn.GetPublicKey()
 	client := &http.Client{Transport: r.HTTP}
 	return func(event *sentry.Event) bool {
@@ -191,7 +274,7 @@ func (r Reporting) nodeSender() (func(*sentry.Event) bool, error) {
 			return false
 		}
 		var envelope bytes.Buffer
-		header, _ := json.Marshal(map[string]string{"dsn": r.Node, "sent_at": time.Now().UTC().Format(time.RFC3339Nano)})
+		header, _ := json.Marshal(map[string]string{"event_id": string(event.EventID), "dsn": to, "sent_at": time.Now().UTC().Format(time.RFC3339Nano)})
 		item, _ := json.Marshal(map[string]any{"type": "event", "length": len(said)})
 		envelope.Write(header)
 		envelope.WriteByte('\n')
@@ -199,9 +282,9 @@ func (r Reporting) nodeSender() (func(*sentry.Event) bool, error) {
 		envelope.WriteByte('\n')
 		envelope.Write(said)
 		envelope.WriteByte('\n')
-		ctx, cancel := context.WithTimeout(context.Background(), nodeWaited)
+		ctx, cancel := context.WithTimeout(context.Background(), answerWaited)
 		defer cancel()
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, to, &envelope)
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, at, &envelope)
 		if err != nil {
 			return false
 		}
@@ -244,73 +327,132 @@ func onlyShown(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 	return event
 }
 
-func newReporter(now func() time.Time, perDay, perCaller int, send func(*sentry.Event)) *reporter {
+func newReporter(now func() time.Time, perDay, perCaller int, send func(*sentry.Event) bool) *reporter {
 	return &reporter{now: now, perDay: perDay, perCaller: perCaller, ids: map[string]bool{}, byCaller: map[callerKey]*caller{}, send: send,
-		projects: map[string]func(*sentry.Event){},
-		goes:     func(f func()) { go f() }, handing: make(chan struct{}, nodeHandings), under: newHandOvers()}
+		projects: map[string]func(*sentry.Event) bool{},
+		goes:     func(f func()) { go f() }, handing: make(chan struct{}, handings), under: newHandOvers()}
 }
 
-// 「[Opus 5.5] handOvers counts the hand-overs under way and those neither the node nor Sentry took. A」
-// 「[Opus 5.5] hand-over may begin while Flush waits, and a Flush that gives up leaves nothing waiting.」
+// 「[Opus 5.5] handOvers numbers each hand-over in the order it began, and keeps those neither the」
+// 「[Opus 5.5] node nor Sentry took until a Flush has said them. Every Flush waiting when one is lost」
+// 「[Opus 5.5] says it: one Flush does not take it from another.」
 type handOvers struct {
-	mu      sync.Mutex
-	pending int
-	// 「[Opus 5.5] idle is closed while none is under way.」
-	idle chan struct{}
-	lost int
+	mu   sync.Mutex
+	next uint64
+	// 「[Opus 5.5] under is the hand-overs under way, by number.」
+	under map[uint64]bool
+	// 「[Opus 5.5] lost is the numbers not taken that a Flush still waiting, or yet to come, is to say.」
+	lost []uint64
+	// 「[Opus 5.5] said is where the last Flush that returned stopped: every number below it was said.」
+	said uint64
+	// 「[Opus 5.5] waiting is, for each number a Flush waiting says losses from, how many wait from it.」
+	waiting map[uint64]int
+	// 「[Opus 5.5] changed is closed when a hand-over ends.」
+	changed chan struct{}
 }
 
 func newHandOvers() *handOvers {
-	idle := make(chan struct{})
-	close(idle)
-	return &handOvers{idle: idle}
+	return &handOvers{under: map[uint64]bool{}, waiting: map[uint64]int{}, changed: make(chan struct{})}
 }
 
-func (h *handOvers) begin() {
+func (h *handOvers) begin() uint64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.pending == 0 {
-		h.idle = make(chan struct{})
-	}
-	h.pending++
+	n := h.next
+	h.next++
+	h.under[n] = true
+	return n
 }
 
+// 「[Opus 5.5] lose is one lost before it was handed over.」
 func (h *handOvers) lose() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.lost++
+	h.lost = append(h.lost, h.next)
+	h.next++
 }
 
-func (h *handOvers) end(taken bool) {
+func (h *handOvers) end(n uint64, taken bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	delete(h.under, n)
 	if !taken {
-		h.lost++
+		h.lost = append(h.lost, n)
 	}
-	h.pending--
-	if h.pending == 0 {
-		close(h.idle)
-	}
+	close(h.changed)
+	h.changed = make(chan struct{})
 }
 
-// 「[Opus 5.5] waited waits up to timeout for none to be under way, and says whether every one ended since」
-// 「[Opus 5.5] the last that was asked was taken.」
+// 「[Opus 5.5] waited waits up to timeout for every hand-over begun before it was called, and says」
+// 「[Opus 5.5] whether each was taken since the last Flush that returned. What begins while it waits」
+// 「[Opus 5.5] is the next Flush's; one that gives up says nothing was taken and leaves its losses to the next.」
 func (h *handOvers) waited(timeout time.Duration) bool {
 	h.mu.Lock()
-	idle := h.idle
+	from, upto := h.said, h.next
+	h.waiting[from]++
 	h.mu.Unlock()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
-	select {
-	case <-idle:
-	case <-timer.C:
-		return false
+	for {
+		h.mu.Lock()
+		if !h.underBefore(upto) {
+			taken := !h.lostIn(from, upto)
+			h.said = max(h.said, upto)
+			h.leave(from)
+			h.mu.Unlock()
+			return taken
+		}
+		changed := h.changed
+		h.mu.Unlock()
+		select {
+		case <-changed:
+		case <-timer.C:
+			h.mu.Lock()
+			h.leave(from)
+			h.mu.Unlock()
+			return false
+		}
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	lost := h.lost
-	h.lost = 0
-	return lost == 0
+}
+
+// 「[Opus 5.5] underBefore is whether one begun before upto is under way. Called with h.mu held.」
+func (h *handOvers) underBefore(upto uint64) bool {
+	for n := range h.under {
+		if n < upto {
+			return true
+		}
+	}
+	return false
+}
+
+// 「[Opus 5.5] lostIn is whether one numbered from up to upto was lost. Called with h.mu held.」
+func (h *handOvers) lostIn(from, upto uint64) bool {
+	for _, n := range h.lost {
+		if n >= from && n < upto {
+			return true
+		}
+	}
+	return false
+}
+
+// 「[Opus 5.5] leave lets go of a Flush that waited from, and of every loss no Flush is left to say.」
+// 「[Opus 5.5] Called with h.mu held.」
+func (h *handOvers) leave(from uint64) {
+	h.waiting[from]--
+	if h.waiting[from] == 0 {
+		delete(h.waiting, from)
+	}
+	keep := h.said
+	for n := range h.waiting {
+		keep = min(keep, n)
+	}
+	kept := h.lost[:0]
+	for _, n := range h.lost {
+		if n >= keep {
+			kept = append(kept, n)
+		}
+	}
+	h.lost = kept
 }
 
 // 「[Opus 5.5] callerKey is the origin and the line of code that made the Error, as the two」
@@ -331,7 +473,8 @@ func (r *reporter) today() {
 
 // 「[Opus 5.5] Shown reports the Error a person was shown, as they saw it. cause is the」
 // 「[Opus 5.5] failure under it, whose stack says where in the code it came from. Once for」
-// 「[Opus 5.5] its id, and while today's budget holds. It says whether the report left.」
+// 「[Opus 5.5] its id, and while today's budget holds. It says whether the report was handed」
+// 「[Opus 5.5] on; Flush says whether it left.」
 func Shown(shown Error, cause error) bool {
 	reportingMu.Lock()
 	r := current
@@ -361,32 +504,44 @@ func (r *reporter) shown(shown Error, cause error) bool {
 	r.mu.Unlock()
 
 	event := shownEvent(shown, cause)
-	if r.toNode == nil {
-		return r.toSentry(shown, event)
-	}
 	select {
 	case r.handing <- struct{}{}:
 	default:
-		// 「[Opus 5.5] The node is not keeping up: one Sentry does not take either is lost, and Flush says so.」
-		if r.toSentry(shown, event) {
-			return true
-		}
+		// 「[Opus 5.5] Neither the node nor Sentry is keeping up: it is lost, and Flush says so.」
 		r.under.lose()
 		return false
 	}
-	r.under.begin()
+	// 「[Opus 5.5] With no node, Sentry is all there is, and its budget is said now.」
+	if r.toNode == nil && !r.admit(shown, event) {
+		<-r.handing
+		return false
+	}
+	n := r.under.begin()
 	r.goes(func() {
 		taken := false
-		defer func() { r.under.end(taken) }()
+		defer func() { r.under.end(n, taken) }()
 		defer func() { <-r.handing }()
-		taken = r.toNode(event) || r.toSentry(shown, event)
+		if r.toNode == nil {
+			taken = r.toSentry(shown, event)
+			return
+		}
+		taken = r.toNode(event) || (r.admit(shown, event) && r.toSentry(shown, event))
 	})
 	return true
 }
 
-// 「[Opus 5.5] toSentry sends to Sentry within today's budget and the caller's ceiling, and」
-// 「[Opus 5.5] counts what they hold back. It says whether it sent.」
+// 「[Opus 5.5] toSentry sends to the project of the Error's source, or the binary's own Sentry,」
+// 「[Opus 5.5] and says whether Sentry took it.」
 func (r *reporter) toSentry(shown Error, event *sentry.Event) bool {
+	if project := r.projects[shown.Source()]; project != nil {
+		return project(event)
+	}
+	return r.send(event)
+}
+
+// 「[Opus 5.5] admit counts one report to Sentry within today's budget and the caller's ceiling,」
+// 「[Opus 5.5] or what they hold back. It says whether it may be sent.」
+func (r *reporter) admit(shown Error, event *sentry.Event) bool {
 	// 「[Opus 5.5] Sentry takes it only where the binary has a client for it: its own, or its source's project's.」
 	if r.send == nil && r.projects[shown.Source()] == nil {
 		return false
@@ -411,11 +566,6 @@ func (r *reporter) toSentry(shown Error, event *sentry.Event) bool {
 	r.mu.Unlock()
 	if last {
 		event.Tags[ceilingTag] = "this caller reports no more today; what it fails after this is counted, not sent"
-	}
-	if project := r.projects[shown.Source()]; project != nil {
-		project(event)
-	} else {
-		r.send(event)
 	}
 	return true
 }
@@ -512,25 +662,62 @@ func (r *reporter) withheldBy() map[string]int {
 	return held
 }
 
-// 「[Opus 5.5] Flush waits up to timeout for what was reported to leave.」
+// 「[Opus 5.5] Flush waits up to timeout for what was reported to leave, and says whether all of it did:」
+// 「[Opus 5.5] of this reporter and of every one a later Report took the place of.」
 func Flush(timeout time.Duration) bool {
-	until := time.Now().Add(timeout)
 	reportingMu.Lock()
-	r := current
-	clients := projectClients
+	reporters := append([]*reporter{}, retired...)
+	if current != nil {
+		reporters = append(reporters, current)
+	}
 	reportingMu.Unlock()
-	// 「[Opus 5.5] First every hand-over to the node, for one the node does not take goes on to Sentry.」
-	handed := true
-	if r != nil {
-		handed = r.under.waited(time.Until(until))
+	if len(reporters) == 0 {
+		return sentry.Flush(timeout)
 	}
-	timeout = time.Until(until)
-	flushed := handed
-	if r == nil || r.sentry {
-		flushed = sentry.Flush(timeout) && flushed
+	left := make([]bool, len(reporters))
+	var flushing sync.WaitGroup
+	for i, r := range reporters {
+		flushing.Add(1)
+		go func() {
+			defer flushing.Done()
+			left[i] = r.flush(timeout)
+		}()
 	}
-	for _, client := range clients {
-		flushed = client.Flush(timeout) && flushed
+	flushing.Wait()
+	all := true
+	drained := map[*reporter]bool{}
+	for i, r := range reporters {
+		all = all && left[i]
+		drained[r] = left[i]
 	}
-	return flushed
+	reportingMu.Lock()
+	defer reportingMu.Unlock()
+	var still []*reporter
+	for _, r := range retired {
+		if !drained[r] {
+			still = append(still, r)
+		}
+	}
+	retired = still
+	return all
+}
+
+// 「[Opus 5.5] flush waits out the hand-overs while every client drains what else it holds, each」
+// 「[Opus 5.5] with the whole timeout: a slow node takes no time from them.」
+func (r *reporter) flush(timeout time.Duration) bool {
+	drained := make([]bool, len(r.clients))
+	var draining sync.WaitGroup
+	for i, client := range r.clients {
+		draining.Add(1)
+		go func() {
+			defer draining.Done()
+			drained[i] = client.Flush(timeout)
+		}()
+	}
+	left := r.under.waited(timeout)
+	draining.Wait()
+	for _, d := range drained {
+		left = left && d
+	}
+	return left
 }
