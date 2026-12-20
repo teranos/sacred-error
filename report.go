@@ -87,9 +87,9 @@ type reporter struct {
 	goes func(func())
 	// 「[Opus 5.5] handing holds a place for each hand-over under way.」
 	handing chan struct{}
-	// 「[Opus 5.5] under counts the hand-overs under way, for Flush to wait them out: a binary that」
+	// 「[Opus 5.5] under is the hand-overs under way, for Flush to wait them out: a binary that」
 	// 「[Opus 5.5] ends, or a Lambda frozen once it has answered, would otherwise drop what it handed.」
-	under sync.WaitGroup
+	under *handOvers
 	// 「[Opus 5.5] sentry is whether the binary has a Sentry client of its own to flush: none, when it names only a node.」
 	sentry bool
 }
@@ -243,7 +243,64 @@ func onlyShown(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 func newReporter(now func() time.Time, perDay, perCaller int, send func(*sentry.Event)) *reporter {
 	return &reporter{now: now, perDay: perDay, perCaller: perCaller, ids: map[string]bool{}, byCaller: map[callerKey]*caller{}, send: send,
 		projects: map[string]func(*sentry.Event){},
-		goes:     func(f func()) { go f() }, handing: make(chan struct{}, nodeHandings)}
+		goes:     func(f func()) { go f() }, handing: make(chan struct{}, nodeHandings), under: newHandOvers()}
+}
+
+// 「[Opus 5.5] handOvers counts the hand-overs under way and those neither the node nor Sentry took. A」
+// 「[Opus 5.5] hand-over may begin while Flush waits, and a Flush that gives up leaves nothing waiting.」
+type handOvers struct {
+	mu      sync.Mutex
+	pending int
+	// 「[Opus 5.5] idle is closed while none is under way.」
+	idle chan struct{}
+	lost int
+}
+
+func newHandOvers() *handOvers {
+	idle := make(chan struct{})
+	close(idle)
+	return &handOvers{idle: idle}
+}
+
+func (h *handOvers) begin() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.pending == 0 {
+		h.idle = make(chan struct{})
+	}
+	h.pending++
+}
+
+func (h *handOvers) end(taken bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !taken {
+		h.lost++
+	}
+	h.pending--
+	if h.pending == 0 {
+		close(h.idle)
+	}
+}
+
+// 「[Opus 5.5] waited waits up to timeout for none to be under way, and says whether every one ended since」
+// 「[Opus 5.5] the last that was asked was taken.」
+func (h *handOvers) waited(timeout time.Duration) bool {
+	h.mu.Lock()
+	idle := h.idle
+	h.mu.Unlock()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-idle:
+	case <-timer.C:
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	lost := h.lost
+	h.lost = 0
+	return lost == 0
 }
 
 // 「[Opus 5.5] callerKey is the origin and the line of code that made the Error, as the two」
@@ -302,12 +359,15 @@ func (r *reporter) shown(shown Error, cause error) bool {
 	default:
 		return r.toSentry(shown, event)
 	}
-	r.under.Add(1)
+	r.under.begin()
 	r.goes(func() {
-		defer r.under.Done()
+		taken := false
+		defer func() { r.under.end(taken) }()
 		defer func() { <-r.handing }()
-		if !r.toNode(event) {
-			r.toSentry(shown, event)
+		taken = r.toNode(event)
+		// 「[Opus 5.5] Sentry takes what the node did not only where the binary has a client for it.」
+		if !taken {
+			taken = r.toSentry(shown, event) && (r.sentry || r.projects[shown.Source()] != nil)
 		}
 	})
 	return true
@@ -447,16 +507,7 @@ func Flush(timeout time.Duration) bool {
 	// 「[Opus 5.5] First every hand-over to the node, for one the node does not take goes on to Sentry.」
 	handed := true
 	if r != nil {
-		done := make(chan struct{})
-		go func() {
-			r.under.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(time.Until(until)):
-			handed = false
-		}
+		handed = r.under.waited(time.Until(until))
 	}
 	timeout = time.Until(until)
 	flushed := handed

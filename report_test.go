@@ -1,9 +1,11 @@
 package sacred
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -243,4 +245,54 @@ func TestFlushOfANodeAloneSaysWhatTheNodeTook(t *testing.T) {
 	})
 	assert.True(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: "the answer was not kept"}), nil))
 	assert.True(t, Flush(5*time.Second), "the node took it, and Flush said it did not leave")
+}
+
+// 「[Opus 5.5] A binary that names only a node is told its Error did not leave when the node refused it.」
+func TestFlushOfANodeAloneSaysWhatTheNodeRefused(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	t.Cleanup(server.Close)
+	require.NoError(t, Report(Reporting{Node: "http://ag@" + strings.TrimPrefix(server.URL, "http://") + "/ix/sentry/1", PerDay: 100}))
+	t.Cleanup(func() {
+		reportingMu.Lock()
+		current = nil
+		reportingMu.Unlock()
+	})
+	assert.True(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: "the answer was not kept"}), nil))
+	assert.False(t, Flush(5*time.Second), "the node refused it and there is no Sentry, and Flush said it left")
+	assert.True(t, Flush(5*time.Second), "nothing was handed since, and Flush said something did not leave")
+}
+
+// 「[Opus 5.5] Hand-overs begin while Flush waits, and each Flush that gives up leaves nothing waiting.」
+func TestFlushWaitsWhileHandOversBeginAndLeavesNothingWaiting(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	require.NoError(t, Report(Reporting{Node: "http://ag@" + strings.TrimPrefix(server.URL, "http://") + "/ix/sentry/1", PerDay: 1000}))
+	t.Cleanup(func() {
+		reportingMu.Lock()
+		current = nil
+		reportingMu.Unlock()
+	})
+	assert.True(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: "held"}), nil))
+	before := runtime.NumGoroutine()
+	for range 50 {
+		assert.False(t, Flush(time.Millisecond), "the node holds it, and Flush said it left")
+	}
+	assert.Less(t, runtime.NumGoroutine()-before, 10, "each Flush that gave up left something waiting")
+	close(release)
+
+	var showing sync.WaitGroup
+	for i := range 40 {
+		showing.Add(1)
+		go func() {
+			defer showing.Done()
+			Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: fmt.Sprint("meanwhile ", i)}), nil)
+		}()
+		Flush(time.Millisecond)
+	}
+	showing.Wait()
+	assert.True(t, Flush(5*time.Second), "the node took every one, and Flush said one did not leave")
 }
