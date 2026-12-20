@@ -155,9 +155,11 @@ extension SacredError {
                     return .object(said)
                 })
         }
-        for (name, word) in [("region", context.region), ("raw", raw), ("call", ffiCall)] {
+        for (name, word) in [("region", context.region), ("call", ffiCall)] {
             if let word, !word.isEmpty { m[name] = .string(word) }
         }
+        // 「[Opus 5.5] An empty payload is one: raw is kept when it is there, as path is.」
+        if let raw { m["raw"] = .string(raw) }
         if let path { m["path"] = .string(path) }
         if let anchor = context.anchor, anchor.x.isFinite, anchor.y.isFinite { m["anchor"] = .object(["x": .double(anchor.x), "y": .double(anchor.y)]) }
         return (try? SacredError(.object(m))) ?? self
@@ -190,7 +192,7 @@ extension SacredError {
             id: try Self.text(m, "id") ?? "", severity: severity,
             context: Context(surface: try Self.text(m, "surface") ?? "", region: try said("region"), anchor: anchor),
             title: try Self.text(m, "title") ?? "", why: chain.map(\.message).joined(separator: ": "),
-            trace: (before + passed).map(\.message), raw: try said("raw"), at: at ?? "",
+            trace: (before + passed).map(\.message), raw: try Self.text(m, "raw"), at: at ?? "",
             source: chain.first.flatMap { $0.source.isEmpty ? nil : $0.source }, ffiCall: try said("call"),
             location: chain.first.flatMap { $0.location.isEmpty ? nil : $0.location }, code: code,
             path: try Self.text(m, "path"))

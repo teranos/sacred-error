@@ -17,7 +17,7 @@ message Error {
   string region = 10;               // which part of the surface
   Anchor anchor = 11;               // where the cursor was
   optional string path = 12;        // what failed inside the document; "" is all of it
-  string raw = 13;                  // the payload that failed, whole
+  optional string raw = 13;         // the payload that failed, whole; "" is an empty one
   string call = 14;                 // the function call that failed
 }
 

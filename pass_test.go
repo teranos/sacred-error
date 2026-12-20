@@ -24,8 +24,8 @@ func TestAHopAddsOnlyItsOwnLine(t *testing.T) {
 	var was, is map[string]any
 	require.NoError(t, json.Unmarshal(before, &was))
 	require.NoError(t, json.Unmarshal(after, &is))
-	delete(is, "trace")
-	assert.Equal(t, was, is, "a hop changed more than the trace")
+	delete(is, "passed")
+	assert.Equal(t, was, is, "a hop changed more than what it passed")
 }
 
 // 「[Fable 5.2] The cursor is added where there was none, and never moved.」

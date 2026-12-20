@@ -298,7 +298,7 @@ void whatTheReaderRefusesAndKeeps()
     assert(holds(refused.raw, `"requires_reload":true`) && holds(refused.raw, `"anchor"`), "what was given is not kept whole");
     auto text = refused.json();
     // 「[Fable 5.2] The snapshot in raw is text and says inf; the Error's own context carries no such place.」
-    assert(holds(text, `"context":{"surface":"s"}`), "what was written is not JSON");
+    assert(holds(text, `"surface":"s"`) && !holds(text, `"anchor":{`), "what was written carries a place that is none");
     free(text.ptr);
     refused.release();
     auto made = here.make(what);
@@ -520,23 +520,18 @@ void everyRefusedExampleIsKeptWhole(const(char)* folder)
     assert(n > 0, "no example was read");
 }
 
-/// 「[Opus 5.5] What is made is in the shape before until its origin is told otherwise.」
-void anOriginMakesTheNewShapeOnlyWhenToldTo()
+// "The Error has one definition for every language"
+/// 「[Opus 5.5] What an origin makes is in the shape of error.proto.」
+void anOriginMakesTheDefinedShape()
 {
     What what;
     what.severity = Severity.warn;
     what.context.surface = "s";
     what.title = "t";
     what.why = "w";
-    auto off = here.make(what);
-    auto text = off.json();
-    assert(holds(text, `"context"`));
-    free(text.ptr);
-    off.release();
     auto on = Origin("on", null);
-    on.defined = true;
     auto made = on.make(what);
-    text = made.json();
+    auto text = made.json();
     assert(!holds(text, `"context"`) && holds(text, `"SEVERITY_WARN"`));
     assert(made.chain.length == 1 && eq(made.chain[0].source, "on") && eq(made.why, "w"));
     assert(holds(made.location, "sacred_error_test.d:"));
@@ -554,7 +549,7 @@ void anOriginMakesTheNewShapeOnlyWhenToldTo()
 
 extern (C) int main()
 {
-    anOriginMakesTheNewShapeOnlyWhenToldTo();
+    anOriginMakesTheDefinedShape();
     everyExampleIsReadAndPassedOnWhole();
     everyRefusedExampleIsKeptWhole("examples/refused");
     everyRefusedExampleIsKeptWhole("examples/twice");

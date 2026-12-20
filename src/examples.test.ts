@@ -72,10 +72,10 @@ test("an Error of the proto crosses A2A whole", () => {
   expect(JSON.parse(JSON.stringify(here.receiveA2A("peer", JSON.stringify(asA2A(decode(given))))))).toEqual(given)
 })
 
-test("an origin makes the new shape only when told to", () => {
+// "The Error has one definition for every language"
+test("an origin makes the defined shape", () => {
   const what = { severity: "warn", context: { surface: "s" }, title: "t", why: "w" } as const
-  expect(JSON.parse(JSON.stringify(here.make(what))).context).toEqual({ surface: "s" })
-  const on = from("on", { defined: true })
+  const on = from("on")
   const made = on.make(what)
   const crossed = JSON.parse(JSON.stringify(made))
   expect(crossed.context).toBeUndefined()
