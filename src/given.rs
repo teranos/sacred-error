@@ -171,7 +171,7 @@ impl Error {
             ("raw", &self.w.raw),
             ("call", &self.w.ffi_call),
         ] {
-            if let Some(word) = word.as_ref().filter(|w| name == "path" || !w.is_empty()) {
+            if let Some(word) = word.as_ref().filter(|w| name == "path" || name == "raw" || !w.is_empty()) {
                 said.insert(name.into(), word.clone().into());
             }
         }
@@ -240,7 +240,7 @@ impl Error {
             code,
             path: optional(&members, "path")?,
             trace: before.iter().chain(&passed).map(|l| l.message.clone()).collect(),
-            raw: some("raw")?,
+            raw: optional(&members, "raw")?,
             at: at.unwrap_or_default(),
             source: of_first(|l| &l.source),
             ffi_call: some("call")?,
@@ -539,11 +539,10 @@ mod tests {
     }
 
     #[test]
-    fn an_origin_makes_the_new_shape_only_when_told_to() {
-        static ON: Origin = Origin::new("on", || "2026-12-03T10:00:00Z".to_string()).defined();
+    // "The Error has one definition for every language"
+    fn an_origin_makes_the_defined_shape() {
+        static ON: Origin = Origin::new("on", || "2026-12-03T10:00:00Z".to_string());
         let what = || crate::What::new(Severity::Warn, "s", "t", "w");
-        let off = serde_json::to_value(HERE.make(what())).unwrap();
-        assert_eq!(off["context"]["surface"], "s");
         let made = ON.make(what());
         let on = serde_json::to_value(&made).unwrap();
         assert!(on.get("context").is_none());

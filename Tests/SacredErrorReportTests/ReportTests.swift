@@ -30,7 +30,8 @@ final class AnErrorIsSentWhole: XCTestCase {
         XCTAssertEqual(event.tags?["build"], "1")
         XCTAssertEqual(event.fingerprint, ["press", "the press failed"])
         XCTAssertEqual(event.context?["sacred_error"]?["id"] as? String, error.id)
-        XCTAssertEqual(event.context?["sacred_error"]?["why"] as? String, "the node is gone")
+        let chain = event.context?["sacred_error"]?["chain"] as? [[String: Any]]
+        XCTAssertEqual(chain?.first?["message"] as? String, "the node is gone")
         let code = event.context?["sacred_error"]?["code"] as? [String: Any]
         XCTAssertEqual(code?["reason"] as? String, "EXECUTION_ERROR")
     }

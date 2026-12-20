@@ -228,7 +228,7 @@ function readGiven(came: Record<string, unknown>): SacredError {
       code: code(given.code),
       path: optionalStr(given, "path"),
       trace: words.length ? words : undefined,
-      raw: optionalStr(given, "raw") || undefined,
+      raw: optionalStr(given, "raw"),
       at: at ?? "",
       source: links.chain[0]?.source,
       ffi_call: optionalStr(given, "call") || undefined,
@@ -254,7 +254,7 @@ export function defined(error: SacredError): SacredError {
   const place = error.context.anchor
   if (place && Number.isFinite(place.x) && Number.isFinite(place.y)) given.anchor = place
   if (error.path !== undefined) given.path = error.path
-  if (error.raw) given.raw = error.raw
+  if (error.raw !== undefined) given.raw = error.raw
   if (error.ffi_call) given.call = error.ffi_call
   return readGiven(given)
 }
@@ -407,8 +407,8 @@ export type Origin = {
 // 「[Fable 5.2] the Error says so at panic severity with what was given kept in its raw.」
 // 「[Fable 5.2] An answer that is not an Error is the receiving layer's own finding, with」
 // 「[Fable 5.2] the answer whole as its raw. It never makes the other layer's Error for it.」
-/** Names the layer. `defined` makes its Errors in the shape of error.proto; whoever it sends them to reads that shape first. */
-export function from(name: string, shape: { defined?: boolean } = {}): Origin {
+/** Names the layer. What it makes is in the shape of error.proto. */
+export function from(name: string): Origin {
   let made = 0
 
   function make(what: What, caller: string | undefined): SacredError {
@@ -450,8 +450,7 @@ export function from(name: string, shape: { defined?: boolean } = {}): Origin {
       w.severity = "panic"
       if (!w.context.surface) w.context.surface = name
     }
-    const error = new SacredError(MADE, w)
-    return shape.defined ? defined(error) : error
+    return defined(new SacredError(MADE, w))
   }
 
   // 「[Fable 5.2] What the renderer said is the renderer's. A2UI's error has no id, time」

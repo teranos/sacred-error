@@ -186,7 +186,6 @@ pub struct Origin {
     name: &'static str,
     clock: fn() -> String,
     made: AtomicU64,
-    defined: bool,
 }
 
 /// 「[Fable 5.2] What the layer where it broke knows, and only that.」
@@ -253,16 +252,7 @@ impl Origin {
             name,
             clock,
             made: AtomicU64::new(0),
-            defined: false,
         }
-    }
-
-    /// 「[Opus 5.5] The origin, making its Errors in the shape of error.proto. Whoever it」
-    /// 「[Opus 5.5] sends them to reads that shape first.」
-    #[must_use]
-    pub const fn defined(mut self) -> Self {
-        self.defined = true;
-        self
     }
 
     /// 「[Fable 5.2] The Error of something that broke here. The id, the time, the」
@@ -307,11 +297,8 @@ impl Origin {
                 w.context.surface = self.name.to_string();
             }
         }
-        let made = Error { w, given: None };
-        if self.defined {
-            return made.defined();
-        }
-        made
+        // 「[Opus 5.5] What it makes is in the shape of error.proto.」
+        Error { w, given: None }.defined()
     }
 
     /// 「[Fable 5.2] What the layer this one asked answered with, when it failed. The」
@@ -821,10 +808,10 @@ mod tests {
             "the line was refused",
             "it is ROOT's",
         ));
-        let mut want = serde_json::to_value(&received).unwrap();
-        want["trace"] = json!(["q carried it to kapteyn"]);
-        let passed = received.pass("q carried it to kapteyn");
-        assert_eq!(serde_json::to_value(&passed).unwrap(), want);
+        let mut hopped = serde_json::to_value(received.clone().pass("q carried it to kapteyn")).unwrap();
+        assert_eq!(hopped["passed"][0]["message"], "q carried it to kapteyn");
+        hopped.as_object_mut().unwrap().remove("passed");
+        assert_eq!(hopped, serde_json::to_value(&received).unwrap(), "a hop changed more than what it passed");
     }
 
     #[test]

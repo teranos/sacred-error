@@ -181,8 +181,6 @@ struct Origin
     /// 「[Fable 5.2] Writes the time into `into` and returns its length.」
     size_t function(char[] into) @nogc nothrow clock;
     private shared ulong count;
-    /// 「[Opus 5.5] Whether what it makes is in the shape of error.proto. Off; whoever it sends to reads that shape first.」
-    bool defined;
 
     /// 「[Fable 5.2] The Error of something that broke here. The id, the time, the source」
     /// 「[Fable 5.2] and the line that called are this module's to say. A What that leaves」
@@ -272,8 +270,9 @@ struct Origin
             if (parts.context.surface.length == 0)
                 parts.context.surface = name;
         }
+        // 「[Opus 5.5] What it makes is in the shape of error.proto.」
         auto made = own(parts, null);
-        if (!defined || !made.made)
+        if (!made.made)
             return made;
         auto shaped = .defined(made);
         if (!shaped.made)

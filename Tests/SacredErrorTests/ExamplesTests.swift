@@ -83,10 +83,10 @@ final class ExamplesTests: XCTestCase {
         }
     }
 
-    func testAnOriginMakesTheNewShapeOnlyWhenToldTo() throws {
+    // "The Error has one definition for every language"
+    func testAnOriginMakesTheDefinedShape() throws {
         var what = What(severity: .warn, context: Context(surface: "s"), title: "t", why: "w")
-        XCTAssertNotNil(try crossed(here.make(what))["context"])
-        let on = Origin("on", defined: true)
+        let on = Origin("on")
         let made = on.make(what)
         let out = try crossed(made)
         XCTAssertNil(out["context"])

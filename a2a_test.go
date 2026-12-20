@@ -28,7 +28,11 @@ func TestAnErrorCrossesA2AWhole(t *testing.T) {
 	crossed, err := json.Marshal(said)
 	require.NoError(t, err)
 	received := here.ReceiveA2A("kapteyn", string(crossed))
-	assert.Equal(t, made, received, "what was received is not what was made")
+	was, err := json.Marshal(made)
+	require.NoError(t, err)
+	is, err := json.Marshal(received)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(was), string(is), "what was received is not what was made")
 }
 
 // 「[Fable 5.2] A2A names a reason for every error. An Error made without a code is not given one.」
