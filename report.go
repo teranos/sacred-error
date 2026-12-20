@@ -90,6 +90,8 @@ type reporter struct {
 	// 「[Opus 5.5] under counts the hand-overs under way, for Flush to wait them out: a binary that」
 	// 「[Opus 5.5] ends, or a Lambda frozen once it has answered, would otherwise drop what it handed.」
 	under sync.WaitGroup
+	// 「[Opus 5.5] sentry is whether the binary has a Sentry client of its own to flush: none, when it names only a node.」
+	sentry bool
 }
 
 // 「[Opus 5.5] nodeHandings is how many hand-overs to the node may be under way at once. Past」
@@ -125,6 +127,7 @@ func Report(r Reporting) error {
 		}
 	}
 	made := newReporter(time.Now, r.PerDay, r.PerCaller, func(e *sentry.Event) { sentry.CaptureEvent(e) })
+	made.sentry = r.DSN != ""
 	var clients []*sentry.Client
 	for source, dsn := range r.Projects {
 		if dsn == "" {
@@ -456,7 +459,10 @@ func Flush(timeout time.Duration) bool {
 		}
 	}
 	timeout = time.Until(until)
-	flushed := sentry.Flush(timeout) && handed
+	flushed := handed
+	if r == nil || r.sentry {
+		flushed = sentry.Flush(timeout) && flushed
+	}
 	for _, client := range clients {
 		flushed = client.Flush(timeout) && flushed
 	}

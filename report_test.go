@@ -230,3 +230,17 @@ func TestFlushWaitsForTheNodeToTakeWhatWasHanded(t *testing.T) {
 	assert.Contains(t, took[0], "the answer was not kept")
 	assert.Empty(t, transport.Events(), "the node took it, and Sentry was sent it too")
 }
+
+// 「[Opus 5.5] A binary that names only a node is told its Errors left once the node took them.」
+func TestFlushOfANodeAloneSaysWhatTheNodeTook(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+	t.Cleanup(server.Close)
+	require.NoError(t, Report(Reporting{Node: "http://ag@" + strings.TrimPrefix(server.URL, "http://") + "/ix/sentry/1", PerDay: 100}))
+	t.Cleanup(func() {
+		reportingMu.Lock()
+		current = nil
+		reportingMu.Unlock()
+	})
+	assert.True(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: "the answer was not kept"}), nil))
+	assert.True(t, Flush(5*time.Second), "the node took it, and Flush said it did not leave")
+}
