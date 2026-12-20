@@ -87,6 +87,9 @@ type reporter struct {
 	goes func(func())
 	// 「[Opus 5.5] handing holds a place for each hand-over under way.」
 	handing chan struct{}
+	// 「[Opus 5.5] under counts the hand-overs under way, for Flush to wait them out: a binary that」
+	// 「[Opus 5.5] ends, or a Lambda frozen once it has answered, would otherwise drop what it handed.」
+	under sync.WaitGroup
 }
 
 // 「[Opus 5.5] nodeHandings is how many hand-overs to the node may be under way at once. Past」
@@ -296,7 +299,9 @@ func (r *reporter) shown(shown Error, cause error) bool {
 	default:
 		return r.toSentry(shown, event)
 	}
+	r.under.Add(1)
 	r.goes(func() {
+		defer r.under.Done()
 		defer func() { <-r.handing }()
 		if !r.toNode(event) {
 			r.toSentry(shown, event)
@@ -431,10 +436,27 @@ func (r *reporter) withheldBy() map[string]int {
 
 // 「[Opus 5.5] Flush waits up to timeout for what was reported to leave.」
 func Flush(timeout time.Duration) bool {
+	until := time.Now().Add(timeout)
 	reportingMu.Lock()
+	r := current
 	clients := projectClients
 	reportingMu.Unlock()
-	flushed := sentry.Flush(timeout)
+	// 「[Opus 5.5] First every hand-over to the node, for one the node does not take goes on to Sentry.」
+	handed := true
+	if r != nil {
+		done := make(chan struct{})
+		go func() {
+			r.under.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(time.Until(until)):
+			handed = false
+		}
+	}
+	timeout = time.Until(until)
+	flushed := sentry.Flush(timeout) && handed
 	for _, client := range clients {
 		flushed = client.Flush(timeout) && flushed
 	}

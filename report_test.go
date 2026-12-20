@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -195,4 +196,37 @@ func TestAnErrorGoesToTheProjectOfItsSource(t *testing.T) {
 	assert.Len(t, island, 2)
 	assert.Len(t, node, 1)
 	assert.Equal(t, 1, r.withheld, "the binary's one budget of 3 holds across projects")
+}
+
+// "The ERROR is never collapsed, dropped, swallowed, truncated or suppressed;"
+// 「[Opus 5.5] Flush waits out a hand-over to the node still under way: what a binary showed before」
+// 「[Opus 5.5] it ends, or before a Lambda is frozen, reaches the node.」
+func TestFlushWaitsForTheNodeToTakeWhatWasHanded(t *testing.T) {
+	var mu sync.Mutex
+	var took []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		took = append(took, string(body))
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	transport := &sentry.MockTransport{}
+	require.NoError(t, Report(Reporting{Node: "http://ag@" + strings.TrimPrefix(server.URL, "http://") + "/ix/sentry/1", DSN: "https://tim@example.com/1", Transport: transport, PerDay: 100}))
+	t.Cleanup(func() {
+		sentry.CurrentHub().BindClient(nil)
+		reportingMu.Lock()
+		current = nil
+		reportingMu.Unlock()
+	})
+
+	assert.True(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: "the answer was not kept"}), nil))
+	assert.True(t, Flush(5*time.Second), "Flush said it did not finish")
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, took, 1, "Flush returned before the node took what was handed to it")
+	assert.Contains(t, took[0], "the answer was not kept")
+	assert.Empty(t, transport.Events(), "the node took it, and Sentry was sent it too")
 }
