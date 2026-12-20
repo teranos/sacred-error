@@ -296,3 +296,27 @@ func TestFlushWaitsWhileHandOversBeginAndLeavesNothingWaiting(t *testing.T) {
 	showing.Wait()
 	assert.True(t, Flush(5*time.Second), "the node took every one, and Flush said one did not leave")
 }
+
+// 「[Opus 5.5] Past the hand-overs the node may hold, one no Sentry takes is not said to have left, and Flush says so.」
+func TestAnErrorPastWhatTheNodeHoldsIsLostWithNoSentry(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	require.NoError(t, Report(Reporting{Node: "http://ag@" + strings.TrimPrefix(server.URL, "http://") + "/ix/sentry/1", PerDay: 1000}))
+	t.Cleanup(func() {
+		reportingMu.Lock()
+		current = nil
+		reportingMu.Unlock()
+	})
+	for i := range nodeHandings {
+		require.True(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: fmt.Sprint("held ", i)}), nil))
+	}
+	assert.False(t, Shown(here.Make(What{Severity: Err, Context: Context{Surface: "lambda"}, Title: "one past"}), nil),
+		"past what the node holds, with no Sentry, Shown said it left")
+	close(release)
+	assert.False(t, Flush(5*time.Second), "one was lost, and Flush said everything left")
+	assert.True(t, Flush(5*time.Second), "nothing was lost since, and Flush said something was")
+}

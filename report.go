@@ -128,6 +128,10 @@ func Report(r Reporting) error {
 	}
 	made := newReporter(time.Now, r.PerDay, r.PerCaller, func(e *sentry.Event) { sentry.CaptureEvent(e) })
 	made.sentry = r.DSN != ""
+	// 「[Opus 5.5] A binary that names only a node has no Sentry of its own to send by.」
+	if !made.sentry {
+		made.send = nil
+	}
 	var clients []*sentry.Client
 	for source, dsn := range r.Projects {
 		if dsn == "" {
@@ -271,6 +275,12 @@ func (h *handOvers) begin() {
 	h.pending++
 }
 
+func (h *handOvers) lose() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.lost++
+}
+
 func (h *handOvers) end(taken bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -357,18 +367,19 @@ func (r *reporter) shown(shown Error, cause error) bool {
 	select {
 	case r.handing <- struct{}{}:
 	default:
-		return r.toSentry(shown, event)
+		// 「[Opus 5.5] The node is not keeping up: one Sentry does not take either is lost, and Flush says so.」
+		if r.toSentry(shown, event) {
+			return true
+		}
+		r.under.lose()
+		return false
 	}
 	r.under.begin()
 	r.goes(func() {
 		taken := false
 		defer func() { r.under.end(taken) }()
 		defer func() { <-r.handing }()
-		taken = r.toNode(event)
-		// 「[Opus 5.5] Sentry takes what the node did not only where the binary has a client for it.」
-		if !taken {
-			taken = r.toSentry(shown, event) && (r.sentry || r.projects[shown.Source()] != nil)
-		}
+		taken = r.toNode(event) || r.toSentry(shown, event)
 	})
 	return true
 }
@@ -376,6 +387,10 @@ func (r *reporter) shown(shown Error, cause error) bool {
 // 「[Opus 5.5] toSentry sends to Sentry within today's budget and the caller's ceiling, and」
 // 「[Opus 5.5] counts what they hold back. It says whether it sent.」
 func (r *reporter) toSentry(shown Error, event *sentry.Event) bool {
+	// 「[Opus 5.5] Sentry takes it only where the binary has a client for it: its own, or its source's project's.」
+	if r.send == nil && r.projects[shown.Source()] == nil {
+		return false
+	}
 	who := callerOfError(shown)
 	r.mu.Lock()
 	r.today()
