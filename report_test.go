@@ -209,12 +209,21 @@ func TestOneIssueForOneFailure(t *testing.T) {
 		{"/jobs/github-job/160521250620 was not placed in etcd: the backlog in etcd at http://127.0.0.1:2379", "/jobs/github-job/160243832705 was not placed in etcd: the backlog in etcd at http://127.0.0.1:2379"},
 		{"failed to get async job: job not found: JB-FILESREA-PROCES--GLDB8CJ9", "failed to get async job: job not found: JB-FILESREA-PROCES--GLDBKCJX"},
 		{"a write held the store's lock for 2149ms", "a write held the store's lock for 987ms"},
+		{"a write held the store's lock for 999ms", "a write held the store's lock for 1.001s"},
+		{"failed to process 312 jobs", "failed to process 313 jobs"},
 	} {
 		assert.Equal(t, of("qntx", envelope+":60", same[0]), of("qntx", envelope+":71", same[1]))
 	}
 
 	const refused = "GetABranch: GitHub GET /repos/sbvh-nl/collet/branches/main answered "
 	assert.NotEqual(t, of("ask", envelope+":60", refused+"404"), of("ask", envelope+":60", refused+"403"), "two statuses are one issue")
+	for _, two := range [][2]string{{"service-v1", "service-v2"}, {"API-CLIENT", "API-SERVER"}} {
+		asked := func(repo string) string {
+			return "GetABranch: GitHub GET /repos/acme/" + repo + "/branches/main answered 404"
+		}
+		assert.NotEqual(t, of("ask", envelope+":60", asked(two[0])), of("ask", envelope+":60", asked(two[1])), "two repositories are one issue")
+	}
+	assert.NotEqual(t, of("ground", envelope+":60", "the outbox post was answered with HTTP 503"), of("ground", envelope+":60", "the outbox post was answered with HTTP 401"), "two statuses are one issue")
 	assert.NotEqual(t, of("ask", envelope+":60", "failed"), of("login", envelope+":60", "failed"), "two surfaces are one issue")
 	assert.NotEqual(t, of("ask", envelope+":60", "failed"), of("ask", "server.refusalEnvelope:60", "failed"), "two callers are one issue")
 

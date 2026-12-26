@@ -395,10 +395,9 @@ func fingerprint(shown Error) []string {
 
 var (
 	callerLine = regexp.MustCompile(`:\d+$`)
-	// 「[Opus 5.6] A word, with the hyphens and underscores inside an id.」
-	word = regexp.MustCompile(`[\pL\pN_-]+`)
-	// 「[Opus 5.6] An HTTP status says what failed, so it stays.」
-	status = regexp.MustCompile(`^[1-5]\d\d$`)
+	// 「[Opus 5.6] What is kept as it is, a repository's name and the HTTP status that was answered, or」
+	// 「[Opus 5.6] else a word, with the hyphens and underscores of an id and the points of a number.」
+	piece = regexp.MustCompile(`(/repos/[^/\s]+/[^/\s?]+|\b(?:answered|HTTP) [1-5]\d\d\b)|[\pL\pN_-]+(?:\.\d[\pL\pN_-]*)*`)
 	// 「[Opus 5.6] A job's id, JB-FILESREA-PROCES--GLDB8CJ9, whose random part may hold no digit.」
 	capitalsID = regexp.MustCompile(`^[A-Z0-9]+(-+[A-Z0-9]+)+$`)
 )
@@ -406,15 +405,19 @@ var (
 // 「[Opus 5.6] sameEachTime is a title with each id, count and duration in it as #. Only the」
 // 「[Opus 5.6] fingerprint reads it: the title itself is reported whole.」
 func sameEachTime(title string) string {
-	return word.ReplaceAllStringFunc(title, func(w string) string {
-		if status.MatchString(w) {
-			return w
+	var same strings.Builder
+	end := 0
+	for _, at := range piece.FindAllStringSubmatchIndex(title, -1) {
+		same.WriteString(title[end:at[0]])
+		found := title[at[0]:at[1]]
+		if kept := at[2] >= 0; !kept && (strings.ContainsAny(found, "0123456789") || capitalsID.MatchString(found)) {
+			found = "#"
 		}
-		if strings.ContainsAny(w, "0123456789") || capitalsID.MatchString(w) {
-			return "#"
-		}
-		return w
-	})
+		same.WriteString(found)
+		end = at[1]
+	}
+	same.WriteString(title[end:])
+	return same.String()
 }
 
 func sentryLevel(s Severity) sentry.Level {
