@@ -196,3 +196,28 @@ func TestAnErrorGoesToTheProjectOfItsSource(t *testing.T) {
 	assert.Len(t, node, 1)
 	assert.Equal(t, 1, r.withheld, "the binary's one budget of 3 holds across projects")
 }
+
+// "So it's not a Sentry issue, it's how we do it."
+// 「[Opus 5.6] The titles are those QNTX-GO-5E and GROUND-1 held on 2026-12-26. One failure is one issue」
+// 「[Opus 5.6] whatever its ids and wherever its line moved to, and two failures are two.」
+func TestOneIssueForOneFailure(t *testing.T) {
+	const envelope = "github.com/teranos/QNTX/server.newErrorEnvelopeAs"
+	of := func(surface, location, title string) []string {
+		return shownEvent(here.Make(What{Severity: Err, Context: Context{Surface: surface}, Title: title, Location: location}), nil).Fingerprint
+	}
+	for _, same := range [][2]string{
+		{"/jobs/github-job/160521250620 was not placed in etcd: the backlog in etcd at http://127.0.0.1:2379", "/jobs/github-job/160243832705 was not placed in etcd: the backlog in etcd at http://127.0.0.1:2379"},
+		{"failed to get async job: job not found: JB-FILESREA-PROCES--GLDB8CJ9", "failed to get async job: job not found: JB-FILESREA-PROCES--GLDBKCJX"},
+		{"a write held the store's lock for 2149ms", "a write held the store's lock for 987ms"},
+	} {
+		assert.Equal(t, of("qntx", envelope+":60", same[0]), of("qntx", envelope+":71", same[1]))
+	}
+
+	const refused = "GetABranch: GitHub GET /repos/sbvh-nl/collet/branches/main answered "
+	assert.NotEqual(t, of("ask", envelope+":60", refused+"404"), of("ask", envelope+":60", refused+"403"), "two statuses are one issue")
+	assert.NotEqual(t, of("ask", envelope+":60", "failed"), of("login", envelope+":60", "failed"), "two surfaces are one issue")
+	assert.NotEqual(t, of("ask", envelope+":60", "failed"), of("ask", "server.refusalEnvelope:60", "failed"), "two callers are one issue")
+
+	title := "/jobs/github-job/160521250620 was not placed in etcd"
+	assert.Equal(t, title, shownEvent(here.Make(What{Severity: Err, Context: Context{Surface: "qntx"}, Title: title}), nil).Message, "the title is reported whole")
+}

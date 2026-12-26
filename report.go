@@ -16,6 +16,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -363,6 +365,7 @@ func shownEvent(shown Error, cause error) *sentry.Event {
 	}
 	event.Tags[shownTag] = "true"
 	event.Tags["caller"] = callerOfError(shown).String()
+	event.Fingerprint = fingerprint(shown)
 	if event.Contexts == nil {
 		event.Contexts = map[string]sentry.Context{}
 	}
@@ -377,6 +380,41 @@ func shownEvent(shown Error, cause error) *sentry.Event {
 		"raw":     seen.Raw,
 	}
 	return event
+}
+
+// "So it's not a Sentry issue, it's how we do it."
+// 「[Opus 5.6] fingerprint is what makes two reports one issue: where the person saw it, the function」
+// 「[Opus 5.6] that made it, and its title with what differs each time taken out. Without one Sentry」
+// 「[Opus 5.6] groups by stack, and an Error shown with no cause has this package's own.」
+func fingerprint(shown Error) []string {
+	who := callerOfError(shown)
+	// 「[Opus 5.6] The line moves with every edit above it; the function stays.」
+	who.location = callerLine.ReplaceAllString(who.location, "")
+	return []string{shown.w.Context.Surface, shown.w.Context.Region, who.String(), sameEachTime(shown.w.Title)}
+}
+
+var (
+	callerLine = regexp.MustCompile(`:\d+$`)
+	// 「[Opus 5.6] A word, with the hyphens and underscores inside an id.」
+	word = regexp.MustCompile(`[\pL\pN_-]+`)
+	// 「[Opus 5.6] An HTTP status says what failed, so it stays.」
+	status = regexp.MustCompile(`^[1-5]\d\d$`)
+	// 「[Opus 5.6] A job's id, JB-FILESREA-PROCES--GLDB8CJ9, whose random part may hold no digit.」
+	capitalsID = regexp.MustCompile(`^[A-Z0-9]+(-+[A-Z0-9]+)+$`)
+)
+
+// 「[Opus 5.6] sameEachTime is a title with each id, count and duration in it as #. Only the」
+// 「[Opus 5.6] fingerprint reads it: the title itself is reported whole.」
+func sameEachTime(title string) string {
+	return word.ReplaceAllStringFunc(title, func(w string) string {
+		if status.MatchString(w) {
+			return w
+		}
+		if strings.ContainsAny(w, "0123456789") || capitalsID.MatchString(w) {
+			return "#"
+		}
+		return w
+	})
 }
 
 func sentryLevel(s Severity) sentry.Level {
