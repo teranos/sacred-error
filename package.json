@@ -24,9 +24,11 @@
     "src/colours.css"
   ],
   "devDependencies": {
-    "happy-dom": "20.0.11",
     "@sentry/browser": "10.73.0",
-    "@sentry/cloudflare": "11.16.0"
+    "@sentry/cloudflare": "11.16.0",
+    "@types/bun": "^1.5.0",
+    "happy-dom": "20.0.11",
+    "typescript": "^7.1.2"
   },
   "peerDependencies": {
     "@sentry/browser": "10.73.0",
@@ -39,5 +41,8 @@
     "@sentry/cloudflare": {
       "optional": true
     }
+  },
+  "scripts": {
+    "check": "tsc --noEmit"
   }
 }

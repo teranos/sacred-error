@@ -21,8 +21,8 @@ export type Anchor = { x: number; y: number }
 /** Where it happened, which is what decides where it is drawn. */
 export type Context = {
   surface: string
-  region?: string
-  anchor?: Anchor
+  region?: string | undefined
+  anchor?: Anchor | undefined
 }
 
 // "Stringly-typed envelopes. A failure crossing a layer boundary must be the `Error` type, not a free-form string."
@@ -47,21 +47,21 @@ export type Wire = {
   context: Context
   title: string
   why: string
-  code?: Code
-  path?: string
-  trace?: string[]
-  raw?: string
+  code?: Code | undefined
+  path?: string | undefined
+  trace?: string[] | undefined
+  raw?: string | undefined
   at: string
-  source?: string
-  ffi_call?: string
-  location?: string
-  js_stack?: string
-  raw_stderr?: string
-  requires_reload?: boolean
+  source?: string | undefined
+  ffi_call?: string | undefined
+  location?: string | undefined
+  js_stack?: string | undefined
+  raw_stderr?: string | undefined
+  requires_reload?: boolean | undefined
 }
 
 /** One thing said, by whom, and from which line of code. */
-export type Link = { source?: string; location?: string; message?: string }
+export type Link = { source?: string | undefined; location?: string | undefined; message?: string | undefined }
 
 /** An Error in the shape of proto/sacred/error/v1/error.proto, as it came. */
 export type Given = { [member: string]: unknown }
@@ -75,8 +75,8 @@ export class SacredError {
   readonly #w: Wire
   // 「[Opus 5.5] An Error that arrived in the shape of error.proto leaves as it came: a member this」
   // 「[Opus 5.5] module does not read yet is still there. The wire beside it is how it reads.」
-  readonly #given?: Given
-  readonly #links?: Links
+  readonly #given?: Given | undefined
+  readonly #links?: Links | undefined
 
   /** Not for callers: an Error comes from `make`, `receive`, `decode` or `pass`. */
   constructor(made: typeof MADE, w: Wire, given?: Given, links?: Links) {
@@ -211,7 +211,7 @@ function readGiven(came: Record<string, unknown>): SacredError {
   const at = optionalStr(given, "at")
   if (at !== undefined && !aTime(at)) throw new NotAnError("at is not a time")
   const links: Links = { chain: linksOf(given, "chain"), before: linksOf(given, "before"), passed: linksOf(given, "passed") }
-  const place = given.anchor === undefined || given.anchor === null ? undefined : object(given.anchor, "anchor")
+  const place = given["anchor"] === undefined || given["anchor"] === null ? undefined : object(given["anchor"], "anchor")
   const words = [...links.before, ...links.passed].map((link) => link.message ?? "")
   return new SacredError(
     MADE,
@@ -225,7 +225,7 @@ function readGiven(came: Record<string, unknown>): SacredError {
       },
       title: said(given, "title"),
       why: links.chain.map((link) => link.message ?? "").join(": "),
-      code: code(given.code),
+      code: code(given["code"]),
       path: optionalStr(given, "path"),
       trace: words.length ? words : undefined,
       raw: optionalStr(given, "raw"),
@@ -243,19 +243,19 @@ function readGiven(came: Record<string, unknown>): SacredError {
 export function defined(error: SacredError): SacredError {
   if (!isWire(error.toJSON())) return error
   const given: Given = { id: error.id, severity: `SEVERITY_${error.severity.toUpperCase()}` }
-  if (aTime(error.at)) given.at = error.at
-  if (error.code) given.code = error.code
-  else if (error.requires_reload) given.code = { ...RELOAD }
-  given.title = error.title
-  given.surface = error.context.surface
-  if (error.chain.length) given.chain = error.chain
-  if (error.before.length) given.before = error.before
-  if (error.context.region) given.region = error.context.region
+  if (aTime(error.at)) given["at"] = error.at
+  if (error.code) given["code"] = error.code
+  else if (error.requires_reload) given["code"] = { ...RELOAD }
+  given["title"] = error.title
+  given["surface"] = error.context.surface
+  if (error.chain.length) given["chain"] = error.chain
+  if (error.before.length) given["before"] = error.before
+  if (error.context.region) given["region"] = error.context.region
   const place = error.context.anchor
-  if (place && Number.isFinite(place.x) && Number.isFinite(place.y)) given.anchor = place
-  if (error.path !== undefined) given.path = error.path
-  if (error.raw !== undefined) given.raw = error.raw
-  if (error.ffi_call) given.call = error.ffi_call
+  if (place && Number.isFinite(place.x) && Number.isFinite(place.y)) given["anchor"] = place
+  if (error.path !== undefined) given["path"] = error.path
+  if (error.raw !== undefined) given["raw"] = error.raw
+  if (error.ffi_call) given["call"] = error.ffi_call
   return readGiven(given)
 }
 
@@ -296,18 +296,18 @@ function code(from: unknown): Code | undefined {
   if (from === undefined || from === null) return undefined
   if (typeof from !== "object") throw new NotAnError(`code is ${typeof from}, want a domain and a reason`)
   const said = from as Record<string, unknown>
-  if (typeof said.domain !== "string" || said.domain === "") throw new NotAnError("its code names no domain")
-  if (typeof said.reason !== "string" || said.reason === "") throw new NotAnError("its code has no reason")
-  return { domain: said.domain, reason: said.reason }
+  if (typeof said["domain"] !== "string" || said["domain"] === "") throw new NotAnError("its code names no domain")
+  if (typeof said["reason"] !== "string" || said["reason"] === "") throw new NotAnError("its code has no reason")
+  return { domain: said["domain"], reason: said["reason"] }
 }
 
 function anchor(from: unknown): Anchor | undefined {
   if (from === undefined || from === null) return undefined
   const at = from as Record<string, unknown>
-  if (typeof at.x !== "number" || typeof at.y !== "number") {
+  if (typeof at["x"] !== "number" || typeof at["y"] !== "number") {
     throw new NotAnError("anchor needs numeric x and y")
   }
-  return { x: at.x, y: at.y }
+  return { x: at["x"], y: at["y"] }
 }
 
 /**
@@ -328,13 +328,13 @@ export function decode(payload: unknown): SacredError {
     throw new NotAnError(`severity "${severity}" is not one of ${SEVERITIES.join(", ")}`)
   }
 
-  const context = raw.context
+  const context = raw["context"]
   if (typeof context !== "object" || context === null) {
     throw new NotAnError("context is missing")
   }
   const inside = context as Record<string, unknown>
 
-  const trace = raw.trace
+  const trace = raw["trace"]
   if (trace !== undefined && !Array.isArray(trace)) {
     throw new NotAnError("trace is not an array")
   }
@@ -345,11 +345,11 @@ export function decode(payload: unknown): SacredError {
     context: {
       surface: said(inside, "surface"),
       region: optionalStr(inside, "region"),
-      anchor: anchor(inside.anchor),
+      anchor: anchor(inside["anchor"]),
     },
     title: said(raw, "title"),
     why: str(raw, "why"),
-    code: code(raw.code),
+    code: code(raw["code"]),
     path: optionalStr(raw, "path"),
     trace: trace === undefined ? undefined : [...(trace as string[])],
     raw: optionalStr(raw, "raw"),
@@ -359,7 +359,7 @@ export function decode(payload: unknown): SacredError {
     location: optionalStr(raw, "location"),
     js_stack: optionalStr(raw, "js_stack"),
     raw_stderr: optionalStr(raw, "raw_stderr"),
-    requires_reload: raw.requires_reload === true,
+    requires_reload: raw["requires_reload"] === true,
   })
 }
 
@@ -377,17 +377,17 @@ export type What = {
   /** What was said of it: the cause's own words. */
   why: string
   /** What a program reads of it, with whose word it is. */
-  code?: Code
+  code?: Code | undefined
   /** The JSON pointer to what failed: A2UI's `path`. */
-  path?: string
+  path?: string | undefined
   /** The payload that failed, whole. */
-  raw?: string
-  ffi_call?: string
+  raw?: string | undefined
+  ffi_call?: string | undefined
   /** Where in the code, when it is not the line that calls `make`. */
-  location?: string
-  js_stack?: string
-  raw_stderr?: string
-  requires_reload?: boolean
+  location?: string | undefined
+  js_stack?: string | undefined
+  raw_stderr?: string | undefined
+  requires_reload?: boolean | undefined
 }
 
 /** One layer that makes Errors: a page, a mod, a worker. Named once. */
@@ -466,21 +466,21 @@ export function from(name: string): Origin {
     let notOne: string
     try {
       const message = (typeof answered === "string" ? JSON.parse(answered) : answered) as Record<string, unknown> | null
-      const said = message === null || typeof message !== "object" ? undefined : (message.error as Record<string, unknown> | undefined)
+      const said = message === null || typeof message !== "object" ? undefined : (message["error"] as Record<string, unknown> | undefined)
       if (said === undefined || said === null || typeof said !== "object") notOne = "it has no error"
-      else if (typeof said.code !== "string" || said.code === "") notOne = "its error has no code"
-      else if (typeof said.message !== "string" || said.message === "") notOne = "its error has no message"
-      else if (said.surfaceId !== undefined && said.functionCallId !== undefined) notOne = "its error names both a surface and a function call"
+      else if (typeof said["code"] !== "string" || said["code"] === "") notOne = "its error has no code"
+      else if (typeof said["message"] !== "string" || said["message"] === "") notOne = "its error has no message"
+      else if (said["surfaceId"] !== undefined && said["functionCallId"] !== undefined) notOne = "its error names both a surface and a function call"
       else {
         return make(
           {
             severity: "error",
-            context: { surface: typeof said.surfaceId === "string" ? said.surfaceId : asked },
-            title: said.message,
+            context: { surface: typeof said["surfaceId"] === "string" ? said["surfaceId"] : asked },
+            title: said["message"],
             why: `${asked} said so as an A2UI error`,
-            code: { domain: A2UI_DOMAIN, reason: said.code },
-            path: typeof said.path === "string" ? said.path : undefined,
-            ffi_call: typeof said.functionCallId === "string" ? said.functionCallId : undefined,
+            code: { domain: A2UI_DOMAIN, reason: said["code"] },
+            path: typeof said["path"] === "string" ? said["path"] : undefined,
+            ffi_call: typeof said["functionCallId"] === "string" ? said["functionCallId"] : undefined,
             raw: text,
           },
           caller,
@@ -509,7 +509,7 @@ export function from(name: string): Origin {
     try {
       const said = (typeof answered === "string" ? JSON.parse(answered) : answered) as Record<string, unknown> | null
       if (said === null || typeof said !== "object") throw new NotAnError("it is no object")
-      const details = Array.isArray(said.details) ? (said.details as Record<string, unknown>[]) : []
+      const details = Array.isArray(said["details"]) ? (said["details"] as Record<string, unknown>[]) : []
       let info: Record<string, unknown> | undefined
       for (const detail of details) {
         if (detail === null || typeof detail !== "object") continue
@@ -522,18 +522,18 @@ export function from(name: string): Origin {
         }
         if (detail["@type"] === A2A_ERROR_INFO) info = detail
       }
-      if (typeof said.message !== "string" || said.message === "") notOne = "it has no message"
+      if (typeof said["message"] !== "string" || said["message"] === "") notOne = "it has no message"
       else if (info === undefined) notOne = "its details name no reason"
-      else if (typeof info.reason !== "string" || info.reason === "") notOne = "its ErrorInfo has no reason"
-      else if (typeof info.domain !== "string" || info.domain === "") notOne = "its ErrorInfo names no domain"
+      else if (typeof info["reason"] !== "string" || info["reason"] === "") notOne = "its ErrorInfo has no reason"
+      else if (typeof info["domain"] !== "string" || info["domain"] === "") notOne = "its ErrorInfo names no domain"
       else {
         return make(
           {
             severity: "error",
             context: { surface: asked },
-            title: said.message,
+            title: said["message"],
             why: `${asked} said so as an A2A error`,
-            code: { domain: info.domain, reason: info.reason },
+            code: { domain: info["domain"], reason: info["reason"] },
             raw: text,
           },
           caller,
@@ -597,7 +597,7 @@ export function pass(error: SacredError, hop: string): SacredError {
   const came = error.toJSON()
   if (!isWire(came)) {
     const location = callerOf(3)
-    const passed = Array.isArray(came.passed) ? came.passed : []
+    const passed = Array.isArray(came["passed"]) ? came["passed"] : []
     return readGiven({ ...came, passed: [...passed, { ...(location ? { location } : {}), message: hop }] })
   }
   return new SacredError(MADE, { ...came, trace: [...(came.trace ?? []), hop] })

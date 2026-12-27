@@ -38,7 +38,7 @@ export type Holding = {
   retry: number
   hold: number
   /** 「[Opus 5.5] How long the node has to answer an ask: one it has not answered by then did not take it. 10 s if not said.」 */
-  answer?: number
+  answer?: number | undefined
   /** 「[Opus 5.5] The time now, and a call made ms from now: a test moves both.」 */
   now?: () => number
   later?: (ms: number, call: () => void) => void

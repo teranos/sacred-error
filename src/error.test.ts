@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { A2A_DOMAIN, A2A_ERROR_INFO, A2UI_DOMAIN, a2uiSeverity, anchored, asA2A, asA2UI, decode, from, fromA2UISeverity, key, NotAnError, pass, SacredError } from "./error"
+import { A2A_DOMAIN, A2A_ERROR_INFO, A2UI_DOMAIN, a2uiSeverity, anchored, asA2A, asA2UI, decode, from, fromA2UISeverity, key, NotAnError, pass, SacredError, type Wire } from "./error"
 
 /* The same JSON `lib.rs`'s round-trip test asserts against, byte for byte.
    If Rust changes what it writes, this is what fails. */
@@ -160,7 +160,7 @@ describe("nothing outside changes an Error after it is made", () => {
 
   test("the array it was written out as", () => {
     const e = decode(fromRust)
-    e.toJSON().trace?.push("added afterwards")
+    ;(e.toJSON() as Wire).trace?.push("added afterwards")
     expect(e.trace).toEqual(["build_preset_decks"])
   })
 
@@ -174,7 +174,7 @@ describe("nothing outside changes an Error after it is made", () => {
 
 test("an answer JSON cannot write is still received, as this layer's finding", () => {
   const cycle: Record<string, unknown> = {}
-  cycle.self = cycle
+  cycle["self"] = cycle
   expect(here.receive("mycelia", cycle).title).toBe("mycelia did not answer with an Error")
   expect(here.receive("mycelia", { n: 1n }).title).toBe("mycelia did not answer with an Error")
 })
@@ -224,7 +224,7 @@ describe("an Error and A2UI's error", () => {
   test("severity in A2UI's spelling", () => {
     expect(a2uiSeverity("warn")).toBe("warning")
     expect(a2uiSeverity("panic")).toBe("error")
-    for (const label of ["error", "warning", "info"]) expect(a2uiSeverity(fromA2UISeverity(label)!)).toBe(label)
+    for (const label of ["error", "warning", "info"] as const) expect(a2uiSeverity(fromA2UISeverity(label)!)).toBe(label)
     expect(fromA2UISeverity("warn")).toBeUndefined()
   })
 

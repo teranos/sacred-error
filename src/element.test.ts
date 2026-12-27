@@ -10,12 +10,12 @@ let define: (name?: string) => void
 beforeAll(async () => {
   const window = new Window({ url: "https://example.com", width: 1024, height: 768 })
   const globals = globalThis as unknown as Record<string, unknown>
-  globals.window = window
-  globals.document = window.document
-  globals.HTMLElement = window.HTMLElement
-  globals.customElements = window.customElements
-  globals.CustomEvent = window.CustomEvent
-  globals.ShadowRoot = window.ShadowRoot
+  globals["window"] = window
+  globals["document"] = window.document
+  globals["HTMLElement"] = window.HTMLElement
+  globals["customElements"] = window.customElements
+  globals["CustomEvent"] = window.CustomEvent
+  globals["ShadowRoot"] = window.ShadowRoot
   define = (await import("./element")).define
   define()
 })

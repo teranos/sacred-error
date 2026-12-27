@@ -68,7 +68,7 @@ for (const node of [
           return { statusCode: 200 }
         }),
     })
-    shown(from("page").make({ severity: "error", context: { surface: "vault" }, title: "the notes were not read" }))
+    shown(from("page").make({ severity: "error", context: { surface: "vault" }, title: "the notes were not read", why: "" }))
     await flush(2000)
     expect(toNode.join("\n")).toContain("the notes were not read")
     expect(toSentry.join("\n").includes("the notes were not read")).toBe(node.sentry)
@@ -108,7 +108,7 @@ for (const restart of [
           return { statusCode: 200 }
         }),
     })
-    shown(from("page").make({ severity: "error", context: { surface: "rooms" }, title: "the room was not read" }))
+    shown(from("page").make({ severity: "error", context: { surface: "rooms" }, title: "the room was not read", why: "" }))
     // 「[Opus 5.5] The client sends on its own time: wait until the node was asked and the error held.」
     for (let i = 0; i < 100 && calls.length === 0; i++) await new Promise((r) => setTimeout(r, 10))
     expect(toNode.length).toBe(1)
