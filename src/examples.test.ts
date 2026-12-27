@@ -17,17 +17,17 @@ const read = new Map(held("read"))
 /** 「[Opus 5.5] An Error as error.proto has it, whichever shape it arrived in.」 */
 function view(e: SacredError): Record<string, unknown> {
   const v: Record<string, unknown> = { id: e.id, severity: `SEVERITY_${e.severity.toUpperCase()}`, title: e.title, surface: e.context.surface }
-  if (e.at.length > 1) v.at = e.at
-  if (e.code) v.code = e.code
+  if (e.at.length > 1) v["at"] = e.at
+  if (e.code) v["code"] = e.code
   for (const list of ["chain", "before", "passed"] as const) if (e[list].length) v[list] = e[list]
-  if (e.context.region) v.region = e.context.region
+  if (e.context.region) v["region"] = e.context.region
   if (e.context.anchor) {
     const { x, y } = e.context.anchor
-    v.anchor = { ...(x ? { x } : {}), ...(y ? { y } : {}) }
+    v["anchor"] = { ...(x ? { x } : {}), ...(y ? { y } : {}) }
   }
-  if (e.path !== undefined) v.path = e.path
-  if (e.raw) v.raw = e.raw
-  if (e.ffi_call) v.call = e.ffi_call
+  if (e.path !== undefined) v["path"] = e.path
+  if (e.raw) v["raw"] = e.raw
+  if (e.ffi_call) v["call"] = e.ffi_call
   return v
 }
 

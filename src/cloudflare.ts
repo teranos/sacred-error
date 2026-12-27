@@ -40,7 +40,7 @@ type TransportOptions = Parameters<typeof Sentry.createTransport>[0] & { url: st
  */
 export function fetched(options: TransportOptions) {
   return Sentry.createTransport(options, async (request) => {
-    const answered = await fetch(options.url, { method: "POST", body: request.body as BodyInit, headers: options.headers })
+    const answered = await fetch(options.url, { method: "POST", body: request.body as BodyInit, ...(options.headers ? { headers: options.headers } : {}) })
     await answered.text().catch(() => "")
     return {
       statusCode: answered.status,

@@ -5,7 +5,7 @@ import { nodeFirst } from "./node"
 // "And a lot, if not most of it is operational noise or bad handling of a node that is expected to go down frequently"
 // 「[Opus 5.5] What nodeFirst does with what it holds, against a node and a Sentry that answer as each test says.」
 
-type Envelope = [object, Array<[{ type: string }, string]>]
+type Envelope = [object, [[{ type: string }, string]]]
 const anError = (title: string): Envelope => [{}, [[{ type: "event" }, title]]]
 // 「[Opus 5.5] Made, not written: a key before a host reads as a mail address to the fixtures check.」
 const NODE = (() => {
@@ -34,7 +34,7 @@ function aPair(
       toSentry.push(title)
       return { statusCode: await sentry(title) }
     },
-    flush: async () => true,
+    flush: async (_timeout?: number) => true,
   })
   const sending = nodeFirst(make, NODE, {
     retry: 15_000,
@@ -85,7 +85,7 @@ test("a flush waits for a first send still asking the node, and Sentry gets it w
 test("what the node takes after a flush took the one asked is not another taken off", async () => {
   let answer: (status: number) => void = () => {}
   let asked = 0
-  const { sending, toNode, toSentry, calls, step, settle } = aPair(async () => {
+  const { sending, toNode, toSentry, calls, settle } = aPair(async () => {
     asked += 1
     // 「[Opus 5.5] A and B each refused as they come, then the retry's ask for A waits while a flush takes both.」
     if (asked === 3) return new Promise<number>((r) => (answer = r))
@@ -156,7 +156,7 @@ test("what is past its hold is asked together once the oldest is refused, not on
 
 test("a flush keeps to its timeout when the node does not answer, and says it did not all leave", async () => {
   let answered = 0
-  const { sending, settle } = aPair((title) => {
+  const { sending, settle } = aPair(() => {
     answered += 1
     // 「[Opus 5.5] Refused once, then never answered.」
     return answered === 1 ? Promise.resolve(503) : new Promise<number>(() => {})
