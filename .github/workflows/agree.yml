@@ -23,6 +23,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun test
+      # 「[Opus 5.5] tsc over every TypeScript file of the package, as strict as TypeScript can be, so a consumer as strict compiles it.」
+      - run: bun run check
 
   go:
     runs-on: ubuntu-latest
