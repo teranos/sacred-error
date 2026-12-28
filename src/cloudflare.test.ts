@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { NOTHING_OF_A_PERSON, options } from "./cloudflare"
+import { NOTHING_OF_A_PERSON, fetched, options } from "./cloudflare"
 
 test("a Worker collects nothing of a person, and logs only when asked", () => {
   const made = (logs: boolean) => options(() => ({ dsn: "d", environment: "e", traces: 1, logs }))({})
@@ -48,3 +48,30 @@ test("a Worker with only a node sends to the node, as its DSN", () => {
   expect(made.dsn).toBe("https://c@node.invalid/ix/sentry/1")
   expect(made).not.toHaveProperty("transport")
 })
+
+// "what wakes it ?"
+// 「[Opus 5.6] A timer left running keeps a Durable Object awake, and awake is what is paid for.」
+for (const sent of [
+  { named: "everything left", hangs: false },
+  { named: "one is not answered", hangs: true },
+]) {
+  test(`a flush leaves no timer running: ${sent.named}`, async () => {
+    const running = new Set<unknown>()
+    const { fetch: fetching, setTimeout: starting, clearTimeout: clearing } = globalThis
+    globalThis.fetch = (() => (sent.hangs ? new Promise(() => {}) : Promise.resolve(new Response("")))) as unknown as typeof fetch
+    globalThis.setTimeout = ((then: () => void, ms: number) => {
+      const timer: unknown = starting(() => (running.delete(timer), then()), ms)
+      running.add(timer)
+      return timer
+    }) as typeof setTimeout
+    globalThis.clearTimeout = ((timer: never) => (running.delete(timer), clearing(timer))) as typeof clearTimeout
+    try {
+      const transport = fetched({ url: "https://sentry.invalid/api/1/envelope/", recordDroppedEvent: () => {} })
+      void transport.send([{}, [[{ type: "event" }, { message: "the peer is not held" }]]] as never)
+      expect(await transport.flush(50)).toBe(!sent.hangs)
+      expect(running.size).toBe(0)
+    } finally {
+      Object.assign(globalThis, { fetch: fetching, setTimeout: starting, clearTimeout: clearing })
+    }
+  })
+}
