@@ -39,7 +39,7 @@ type TransportOptions = Parameters<typeof Sentry.createTransport>[0] & { url: st
  * 「[Opus 5.5] request ends and answers at once, so whether the node took an error is not known when it is sent.」
  */
 export function fetched(options: TransportOptions) {
-  return Sentry.createTransport(options, async (request) => {
+  const sends = Sentry.createTransport(options, async (request) => {
     const answered = await fetch(options.url, { method: "POST", body: request.body as BodyInit, ...(options.headers ? { headers: options.headers } : {}) })
     await answered.text().catch(() => "")
     return {
@@ -50,6 +50,25 @@ export function fetched(options: TransportOptions) {
       },
     }
   })
+  return { ...sends, flush: (ms?: number) => within(ms, sends.flush()) }
+}
+
+// "What is even Duration"
+// "what wakes it ?"
+/**
+ * 「[Opus 5.6] A flush that is over once everything left. The SDK's own (promisebuffer drain) leaves its timer」
+ * 「[Opus 5.6] running beside it, and a Durable Object is awake, and paid for, while a timer runs: laye's C sent」
+ * 「[Opus 5.6] what it had within 43 ms, and stayed awake 2 seconds for each request (2026-12-28).」
+ */
+async function within(ms: number | undefined, leaving: PromiseLike<boolean>): Promise<boolean> {
+  if (!ms) return leaving
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const over = new Promise<boolean>((said) => (timer = setTimeout(() => said(false), ms)))
+  try {
+    return await Promise.race([leaving, over])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 // "so what if that dsn is our own node, and it forwards?"
