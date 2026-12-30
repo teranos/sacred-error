@@ -16,7 +16,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -262,6 +264,17 @@ func (r *reporter) today() {
 // 「[Opus 5.5] failure under it, whose stack says where in the code it came from. Once for」
 // 「[Opus 5.5] its id, and while today's budget holds. It says whether the report left.」
 func Shown(shown Error, cause error) bool {
+	return ShownBy(shown, cause, Sender{})
+}
+
+// 「[Claude] Sender is what the binary that made an Error says of itself, where another binary hands」
+// 「[Claude] the Error on: the node, which reports what laye and the island sent it. An empty field is」
+// 「[Claude] the reporting binary's own.」
+type Sender struct{ Environment, Release, ServerName string }
+
+// 「[Claude] ShownBy reports an Error the way Shown does, under what its sender says of itself:」
+// 「[Claude] Sentry is told the sender's environment and release, not the binary that handed it on.」
+func ShownBy(shown Error, cause error, by Sender) bool {
 	reportingMu.Lock()
 	r := current
 	reportingMu.Unlock()
@@ -273,10 +286,12 @@ func Shown(shown Error, cause error) bool {
 	if shown.w.Severity != Err && shown.w.Severity != Panic {
 		return false
 	}
-	return r.shown(shown, cause)
+	return r.shownBy(shown, cause, by)
 }
 
-func (r *reporter) shown(shown Error, cause error) bool {
+func (r *reporter) shown(shown Error, cause error) bool { return r.shownBy(shown, cause, Sender{}) }
+
+func (r *reporter) shownBy(shown Error, cause error, by Sender) bool {
 	seen := shown.w
 	r.mu.Lock()
 	r.today()
@@ -290,6 +305,7 @@ func (r *reporter) shown(shown Error, cause error) bool {
 	r.mu.Unlock()
 
 	event := shownEvent(shown, cause)
+	by.on(event)
 	if r.toNode == nil {
 		return r.toSentry(shown, event)
 	}
@@ -339,13 +355,30 @@ func (r *reporter) toSentry(shown Error, event *sentry.Event) bool {
 	return true
 }
 
+// 「[Claude] on puts what the sender says of itself on its event. A field left empty is filled by the」
+// 「[Claude] client that sends it, with the reporting binary's own.」
+func (by Sender) on(event *sentry.Event) {
+	if by.Environment != "" {
+		event.Environment = by.Environment
+	}
+	if by.Release != "" {
+		event.Release = by.Release
+	}
+	if by.ServerName != "" {
+		event.ServerName = by.ServerName
+	}
+}
+
 // 「[Opus 5.5] shownEvent is the Error as a person saw it, as one Sentry event.」
 func shownEvent(shown Error, cause error) *sentry.Event {
 	seen := shown.w
-	if cause == nil {
-		cause = New(seen.Title)
+	var event *sentry.Event
+	extras := map[string]any{}
+	if cause != nil {
+		event, extras = report.BuildSentryReport(cause)
+	} else {
+		event = madeEvent(shown)
 	}
-	event, extras := report.BuildSentryReport(cause)
 	if event.Extra == nil {
 		event.Extra = map[string]any{}
 	}
@@ -382,6 +415,50 @@ func shownEvent(shown Error, cause error) *sentry.Event {
 	return event
 }
 
+// 「[Claude] madeEvent is an Error shown with no cause under it: the Error is the exception, and the」
+// 「[Claude] line of code that made it is its one frame. A stack taken here would be the stack of」
+// 「[Claude] whoever reports it, which for the node handing on laye's Error is this file's own line.」
+func madeEvent(shown Error) *sentry.Event {
+	event := sentry.NewEvent()
+	why := shown.Why()
+	if why == "" {
+		why = shown.w.Title
+	}
+	exception := sentry.Exception{Type: shown.w.Title, Value: why}
+	if frame, located := frameAt(shown.Location()); located {
+		exception.Stacktrace = &sentry.Stacktrace{Frames: []sentry.Frame{frame}}
+	}
+	event.Exception = []sentry.Exception{exception}
+	return event
+}
+
+// 「[Claude] frameAt is a location as one frame. Go says a function and its line; Rust and TypeScript」
+// 「[Claude] say a file, its line and its column. A location that names no line is no frame.」
+func frameAt(location string) (sentry.Frame, bool) {
+	at := locatedAt.FindStringSubmatch(location)
+	if at == nil {
+		return sentry.Frame{}, false
+	}
+	line, _ := strconv.Atoi(at[2])
+	frame := sentry.Frame{Lineno: line, InApp: true}
+	if at[3] != "" {
+		frame.Colno, _ = strconv.Atoi(at[3])
+	}
+	if sourceFile[path.Ext(at[1])] {
+		frame.Filename, frame.AbsPath = at[1], at[1]
+	} else {
+		frame.Function = at[1]
+	}
+	return frame, true
+}
+
+var (
+	locatedAt = regexp.MustCompile(`^(.+?):(\d+)(?::(\d+))?$`)
+	// 「[Claude] The files an Error's maker names by their extension: any other location is a function.」
+	sourceFile = map[string]bool{".go": true, ".rs": true, ".ts": true, ".tsx": true, ".js": true, ".mjs": true,
+		".swift": true, ".d": true, ".elm": true}
+)
+
 // "So it's not a Sentry issue, it's how we do it."
 // 「[Opus 5.6] fingerprint is what makes two reports one issue: where the person saw it, the function」
 // 「[Opus 5.6] that made it, and its title with what differs each time taken out. Without one Sentry」
@@ -389,12 +466,13 @@ func shownEvent(shown Error, cause error) *sentry.Event {
 func fingerprint(shown Error) []string {
 	who := callerOfError(shown)
 	// 「[Opus 5.6] The line moves with every edit above it; the function stays.」
+	// 「[Claude] Rust and TypeScript say a file, its line and its column: both go, and the file stays.」
 	who.location = callerLine.ReplaceAllString(who.location, "")
 	return []string{shown.w.Context.Surface, shown.w.Context.Region, who.String(), sameEachTime(shown.w.Title)}
 }
 
 var (
-	callerLine = regexp.MustCompile(`:\d+$`)
+	callerLine = regexp.MustCompile(`(:\d+){1,2}$`)
 	// 「[Opus 5.6] What is kept as it is, a repository's name and the HTTP status that was answered, or」
 	// 「[Opus 5.6] else a word, with the hyphens and underscores of an id and the points of a number.」
 	piece = regexp.MustCompile(`(/repos/[^/\s]+/[^/\s?]+|\b(?:answered|HTTP) [1-5]\d\d\b)|[\pL\pN_-]+(?:\.\d[\pL\pN_-]*)*`)

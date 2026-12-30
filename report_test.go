@@ -227,6 +227,63 @@ func TestOneIssueForOneFailure(t *testing.T) {
 	assert.NotEqual(t, of("ask", envelope+":60", "failed"), of("login", envelope+":60", "failed"), "two surfaces are one issue")
 	assert.NotEqual(t, of("ask", envelope+":60", "failed"), of("ask", "server.refusalEnvelope:60", "failed"), "two callers are one issue")
 
+	// 「[Claude] A Rust or TypeScript maker says a file, its line and its column, and laye's line moved with」
+	// 「[Claude] each deploy (lib.rs:2335, 2344, 2366, 2370, 2372 on Q, 2026-12-24 to 12-28).」
+	const front = "crates/laye-front/src/lib.rs"
+	assert.Equal(t, of("n", front+":2366:39", "laye answered 502 Bad Gateway"), of("n", front+":2372:17", "laye answered 502 Bad Gateway"))
+	assert.Equal(t, of("app", "web/leave.ts:41:7", "laye did not answer"), of("app", "web/leave.ts:58:7", "laye did not answer"))
+	assert.NotEqual(t, of("n", front+":2366:39", "laye answered 502 Bad Gateway"), of("n", "crates/laye-front/src/speaks.rs:2366:39", "laye answered 502 Bad Gateway"), "two files are one issue")
+
 	title := "/jobs/github-job/160521250620 was not placed in etcd"
 	assert.Equal(t, title, shownEvent(here.Make(What{Severity: Err, Context: Context{Surface: "qntx"}, Title: title}), nil).Message, "the title is reported whole")
+}
+
+// "The error should never claim more than it can know"
+// 「[Claude] An Error shown with no cause under it is its own exception, at the line of code that made it:」
+// 「[Claude] not the stack of whoever reports it. Q handing on laye's Error showed Sentry report.go:344.」
+func TestAnErrorWithNoCauseIsAtItsOwnLine(t *testing.T) {
+	at := func(location string) sentry.Exception {
+		made := From("laye").Make(What{Severity: Err, Context: Context{Surface: "n"}, Title: "laye answered 502 Bad Gateway",
+			Why: "POST /n/K/api/attestations", Location: location})
+		event := shownEvent(made, nil)
+		require.Len(t, event.Exception, 1)
+		return event.Exception[0]
+	}
+
+	rust := at("crates/laye-front/src/lib.rs:2366:39")
+	assert.Equal(t, "laye answered 502 Bad Gateway", rust.Type)
+	assert.Equal(t, "POST /n/K/api/attestations", rust.Value)
+	require.NotNil(t, rust.Stacktrace)
+	assert.Equal(t, []sentry.Frame{{Filename: "crates/laye-front/src/lib.rs", AbsPath: "crates/laye-front/src/lib.rs", Lineno: 2366, Colno: 39, InApp: true}}, rust.Stacktrace.Frames)
+
+	golang := at("github.com/teranos/QNTX/server.newErrorEnvelopeAs:60")
+	require.NotNil(t, golang.Stacktrace)
+	assert.Equal(t, []sentry.Frame{{Function: "github.com/teranos/QNTX/server.newErrorEnvelopeAs", Lineno: 60, InApp: true}}, golang.Stacktrace.Frames)
+
+	assert.Nil(t, at("the sender named no line of code").Stacktrace, "a location with no line is no frame")
+
+	caused := shownEvent(here.Make(What{Severity: Err, Context: Context{Surface: "n"}, Title: "the store is gone"}), New("the store is gone"))
+	assert.NotEmpty(t, caused.Exception[len(caused.Exception)-1].Stacktrace.Frames, "a cause keeps its own stack")
+}
+
+// 「[Claude] The node reports laye's and the island's Errors under what each of them says of itself: Sentry」
+// 「[Claude] showed every Error Q handed on as Q's own environment, and none of laye's releases.」
+func TestAnErrorHandedOnIsItsSendersEnvironmentAndRelease(t *testing.T) {
+	day := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+	var sent []*sentry.Event
+	r := newReporter(func() time.Time { return day }, 10, 0, func(e *sentry.Event) { sent = append(sent, e) })
+	laye := From("laye")
+	failed := func(title string) Error {
+		return laye.Make(What{Severity: Err, Context: Context{Surface: "n"}, Title: title})
+	}
+
+	require.True(t, r.shownBy(failed("laye answered 502 Bad Gateway"), nil, Sender{Environment: "laye-front", Release: "laye@06f035d", ServerName: "q"}))
+	require.True(t, r.shown(failed("laye answered 503 Service Unavailable"), nil))
+
+	require.Len(t, sent, 2)
+	assert.Equal(t, "laye-front", sent[0].Environment)
+	assert.Equal(t, "laye@06f035d", sent[0].Release)
+	assert.Equal(t, "q", sent[0].ServerName)
+	assert.Empty(t, sent[1].Environment, "no sender is the binary's own, which its client fills")
+	assert.Empty(t, sent[1].Release)
 }
