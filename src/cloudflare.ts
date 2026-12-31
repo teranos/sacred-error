@@ -16,6 +16,26 @@ export type Reporting<Env> = (env: Env) => {
   environment: string
   traces: number
   logs: boolean
+  /**
+   * 「[Opus 5.6] The route a request is under, by its method and path: what its span is named by, and its」
+   * 「[Opus 5.6] http.route. Undefined leaves the span named by its method alone, as the SDK names it.」
+   */
+  route?: (method: string, path: string) => string | undefined
+  /** 「[Opus 5.6] Whether a request ended as it always does, asked once it ended: such a one is not sent.」 */
+  routine?: (answered: Answered) => boolean
+}
+
+/** 「[Opus 5.6] A request a Worker or a Durable Object answered, as its span says once it ended.」 */
+export type Answered = {
+  /** 「[Opus 5.6] The trace's id, 32 hex digits, the same at every Worker the request went through.」 */
+  trace: string
+  method: string | undefined
+  path: string | undefined
+  status: number | undefined
+  /** 「[Opus 5.6] As the SDK has it: thrown, or answered from 400.」 */
+  failed: boolean
+  /** 「[Opus 5.6] How long it took, in ms.」 */
+  took: number
 }
 
 export const NOTHING_OF_A_PERSON = {
@@ -71,6 +91,81 @@ async function within(ms: number | undefined, leaving: PromiseLike<boolean>): Pr
   }
 }
 
+type SpanOut = {
+  trace_id: string
+  span_id: string
+  start_timestamp: number
+  end_timestamp: number
+  status: string
+  is_segment: boolean
+  attributes?: Record<string, { value?: unknown } | undefined>
+}
+type Envelope = [unknown, Array<[{ type?: string; item_count?: number }, unknown]>]
+type Make = (options: TransportOptions) => ReturnType<typeof fetched>
+
+// "Yeah, gets the same rule as the other two."
+/**
+ * 「[Opus 5.6] The transport make would make, without the requests that ended as they always do, and」
+ * 「[Opus 5.6] without what is under them. The SDK streams each span once it ended and asks nobody then whether」
+ * 「[Opus 5.6] it is wanted: beforeSendTransaction is not called, and beforeSendSpan drops nothing. How a」
+ * 「[Opus 5.6] request ended is first known here, in the envelope that carries its span.」
+ *
+ * 「[Opus 5.6] A span whose request is not in the same envelope is sent: how that one ended is not known. It is」
+ * 「[Opus 5.6] so when another request at the same isolate ends first, as the SDK then sends all it holds. A rule」
+ * 「[Opus 5.6] that throws drops nothing.」
+ */
+export function withoutRoutine(make: Make, routine: (answered: Answered) => boolean): Make {
+  const isRoutine = (span: SpanOut): boolean => {
+    const of = (key: string) => span.attributes?.[key]?.value
+    const [method, path, status] = [of("http.request.method"), of("url.path"), of("http.response.status_code")]
+    try {
+      return routine({
+        trace: span.trace_id,
+        method: typeof method === "string" ? method : undefined,
+        path: typeof path === "string" ? path : undefined,
+        status: typeof status === "number" ? status : undefined,
+        failed: span.status !== "ok",
+        took: (span.end_timestamp - span.start_timestamp) * 1000,
+      })
+    } catch {
+      return false
+    }
+  }
+  return (options) => {
+    const sends = make(options)
+    return {
+      ...sends,
+      send: (envelope) => {
+        const [header, items] = envelope as unknown as Envelope
+        const left = items.flatMap((item): Envelope[1] => {
+          const [about, held] = item
+          const spans = (held as { items?: SpanOut[] } | undefined)?.items
+          if (about.type !== "span" || !Array.isArray(spans)) return [item]
+          const dropped = new Set(spans.filter((span) => span.is_segment && isRoutine(span)).map((span) => span.span_id))
+          if (dropped.size === 0) return [item]
+          const kept = spans.filter((span) => !dropped.has(span.span_id) && !dropped.has(String(span.attributes?.["sentry.segment.id"]?.value)))
+          return kept.length === 0 ? [] : [[{ ...about, item_count: kept.length }, { ...(held as object), items: kept }]]
+        })
+        if (left.length === 0 && items.length > 0) return Promise.resolve({})
+        return sends.send((left.every((item, at) => item === items[at]) && left.length === items.length ? envelope : [header, left]) as typeof envelope)
+      },
+    }
+  }
+}
+
+/** 「[Opus 5.6] A request's span named by its route, as OpenTelemetry names one: the method, then http.route.」 */
+function byRoute(route: (method: string, path: string) => string | undefined) {
+  return Sentry.httpServerIntegration({
+    onSpanCreated: (span, request) => {
+      const at = route(request.method, new URL(request.url).pathname)
+      if (at === undefined) return
+      span.updateName(`${request.method} ${at}`)
+      // 「[Opus 5.6] After the name: naming a span says its name is "custom".」
+      span.setAttributes({ "http.route": at, "sentry.segment.name.source": "route" })
+    },
+  })
+}
+
 // "so what if that dsn is our own node, and it forwards?"
 // "no, im saying, it sits next to it, as a 2nd dsn, and we still send to sentry if we cant send to the node"
 export function options<Env>(reporting: Reporting<Env>) {
@@ -78,6 +173,8 @@ export function options<Env>(reporting: Reporting<Env>) {
     const r = reporting(env)
     const node = r.node?.trim() ?? ""
     const dsn = r.dsn?.trim() || node
+    const first = node && dsn !== node ? nodeFirst(fetched, node) : undefined
+    const transport = r.routine ? withoutRoutine(first ?? fetched, r.routine) : first
     return {
       dsn,
       environment: r.environment,
@@ -85,7 +182,8 @@ export function options<Env>(reporting: Reporting<Env>) {
       // 「[Opus 5.5] The SDK sends logs unless each is dropped, and collects what a person sent unless told not to.」
       ...(r.logs ? {} : { beforeSendLog: () => null }),
       dataCollection: NOTHING_OF_A_PERSON,
-      ...(node && dsn !== node ? { transport: nodeFirst(fetched, node) } : {}),
+      ...(r.route ? { integrations: [byRoute(r.route)] } : {}),
+      ...(transport ? { transport } : {}),
     } satisfies Sentry.CloudflareOptions
   }
 }
