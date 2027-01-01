@@ -584,3 +584,56 @@ fn a_close_asks_the_node_once_more() {
     );
     assert_eq!((at_node, at_sentry), (2, false));
 }
+
+// "sentry 2000 errors per month is exhausted until 11 jan btw"
+/// 「[Opus 5.6] Without Sentry there is nobody after the node: what it refuses waits for it, past any hold.」
+#[test]
+fn a_node_with_no_sentry_beside_it_is_asked_until_it_takes_it() {
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (node, took) = a_node_answering({
+        let count = count.clone();
+        move || {
+            let before = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if before < 4 {
+                503
+            } else {
+                200
+            }
+        }
+    });
+    let _open = report(Reporting {
+        node,
+        holding: Some(Holding {
+            retry: Duration::from_millis(50),
+            hold: Duration::from_millis(50),
+        }),
+        ..Reporting::default()
+    })
+    .expect("it starts");
+    HERE.make(What::new(
+        Severity::Error,
+        "rooms",
+        "nobody held on to this",
+        "",
+    ))
+    .tell();
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while count.load(std::sync::atomic::Ordering::SeqCst) < 5 && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let sent = took.lock().expect("kept");
+    assert_eq!(
+        sent.len(),
+        5,
+        "asked until it took it, and not after: {sent:?}"
+    );
+    assert!(
+        sent.iter()
+            .all(|one| one.contains("nobody held on to this")),
+        "{sent:?}"
+    );
+}

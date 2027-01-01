@@ -106,7 +106,7 @@ pub(crate) fn let_go(error: &Error) {
     let Some(keeper) = kept.by else {
         // 「[Opus 5.6] Said where a process without a keeper is read, and held for the one named later.」
         #[cfg(not(target_arch = "wasm32"))]
-        eprintln!("{}", said(error));
+        says(error);
         kept.waits.push(error.clone());
         return;
     };
@@ -115,9 +115,10 @@ pub(crate) fn let_go(error: &Error) {
     keeper(error);
 }
 
-/// 「[Opus 5.6] The Error whole, as one line.」
+/// 「[Opus 5.6] The Error whole, as one line on stderr. The keeper of a program that has only its log.」
 #[cfg(not(target_arch = "wasm32"))]
-fn said(error: &Error) -> String {
-    serde_json::to_string(error)
-        .unwrap_or_else(|why| format!("{error:?} (it did not write as JSON: {why})"))
+pub fn says(error: &Error) {
+    let whole = serde_json::to_string(error)
+        .unwrap_or_else(|why| format!("{error:?} (it did not write as JSON: {why})"));
+    eprintln!("{whole}");
 }

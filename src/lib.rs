@@ -17,6 +17,8 @@ pub mod report;
 
 mod end;
 pub use end::{kept_by, Keeper};
+#[cfg(not(target_arch = "wasm32"))]
+pub use end::says;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

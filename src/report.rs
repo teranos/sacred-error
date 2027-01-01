@@ -88,7 +88,12 @@ pub fn report(r: Reporting) -> Result<Reporter, String> {
     options.attach_stacktrace = r.attach_stacktrace;
     options.send_default_pii = r.send_default_pii;
     options.transport = r.transport;
-    if !node.is_empty() && !sentry.is_empty() {
+    // 「[Opus 5.6] With no `dsn` what the node does not take is held for the node all the same, and goes nowhere else.」
+    if !node.is_empty() && (!sentry.is_empty() || options.transport.is_none()) {
+        let mut holding = r.holding.unwrap_or(RESTART);
+        if sentry.is_empty() {
+            holding.hold = Duration::MAX;
+        }
         let node: sentry::types::Dsn = node
             .parse()
             .map_err(|e| format!("the node is not a DSN: {e}"))?;
@@ -99,7 +104,7 @@ pub fn report(r: Reporting) -> Result<Reporter, String> {
         options.transport = Some(Arc::new(crate::node::NodeFirst {
             node,
             sentry,
-            holding: r.holding.unwrap_or(RESTART),
+            holding,
             keep_in: r.keep_in,
         }));
     }
@@ -115,7 +120,7 @@ pub fn report(r: Reporting) -> Result<Reporter, String> {
     let Some(client) = sentry::Hub::current().client() else {
         return Err("the client did not start".to_string());
     };
-    crate::kept_by(send);
+    crate::kept_by(says_and_sends);
     Ok(Reporter(Some((client, guard))))
 }
 
@@ -125,6 +130,13 @@ pub fn shown(error: &Error) {
     if error.end.leaves() {
         send(error);
     }
+}
+
+/// "why dont they all just have error routing set?"
+/// 「[Opus 5.6] Each Error that leaves is in the log of its program too, whole. Nothing turns that on.」
+fn says_and_sends(error: &Error) {
+    crate::says(error);
+    send(error);
 }
 
 fn send(error: &Error) {
