@@ -85,6 +85,9 @@ fn however_an_error_is_lost_it_reports_itself_once_and_whole() {
     broke("lasts").repeats("");
     assert_eq!(kept("lasts"), [0, 0]);
 
+    broke("asked wrongly").answered();
+    assert!(kept("asked wrongly").is_empty());
+
     // 「[Opus 5.6] Copies let go of at once, on two threads, are not each taken for the other's to report.」
     for n in 0..500 {
         let title = format!("raced {n}");
