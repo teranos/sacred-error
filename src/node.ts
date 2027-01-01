@@ -103,6 +103,8 @@ function places(most: number) {
   }
 }
 
+const said = (what: string, why: unknown) => console.error(`sacred-error: ${what}`, why)
+
 /**
  * 「[Opus 5.5] The transport make would make, sending what carries an error to node first. When the node」
  * 「[Opus 5.5] refuses it, answers nothing, or cannot be reached, it is held and the node asked again;」
@@ -120,6 +122,12 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
     const sentry = make(options)
     const toNode = make({ ...options, url })
     const held: Array<{ envelope: E; since: number }> = []
+    /** 「[Opus 5.6] Why the node was last not reached.」 */
+    let unreached: string | undefined
+    // "make it structurally impossible, to drop this shit."
+    // 「[Opus 5.6] Neither took it: it is said whole, where this runs, which is then the one place it is.」
+    const lost = (envelope: E, why: unknown) =>
+      console.error("neither the node nor Sentry took this Error", { envelope, sentry: String(why), node: unreached ?? "it did not take it" })
     /** 「[Opus 5.5] First sends still asking the node: a flush waits for them, as their refusals are held.」 */
     const sending = new Set<Promise<unknown>>()
     let asking = false
@@ -137,7 +145,8 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
       let saved: ReturnType<typeof store.save>
       try {
         saved = store.save(held)
-      } catch {
+      } catch (why) {
+        said("what is held was not kept past this page", why)
         unkept = new Set(held)
         return
       }
@@ -179,8 +188,9 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
           try {
             const sent = await toNode.send(envelope)
             return sent.statusCode !== undefined && sent.statusCode >= 200 && sent.statusCode < 300
-          } catch {
+          } catch (why) {
             // 「[Opus 5.5] A node that cannot be reached is one that did not take it.」
+            unreached = String(why)
             return false
           }
         }
@@ -208,7 +218,8 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
       if (admitted !== true) await admitted
       try {
         await sentry.send(envelope)
-      } catch {
+      } catch (why) {
+        lost(envelope, why)
       } finally {
         sentry_.release(false)
       }
@@ -229,7 +240,8 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
           keep()
           if (tookLate.has(one.envelope as object)) return
           await sentry.send(one.envelope)
-        } catch {
+        } catch (why) {
+          lost(one.envelope, why)
         } finally {
           sentry_.release(false)
           leaving.delete(one)
@@ -291,7 +303,8 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
       let loaded: ReturnType<typeof store.load>
       try {
         loaded = store.load()
-      } catch {
+      } catch (why) {
+        said("what an earlier page held was not read", why)
         return
       }
       if (loaded.held.length > 0) {
@@ -369,7 +382,7 @@ export function nodeFirst<O extends { url: string }, T extends Sending<E>, E>(
           // 「[Opus 5.5] CodeRabbit on sacred-error #28: what such a round sends Sentry is waited for as well, and」
           // 「[Opus 5.5] a round it lets begin, until neither goes.」
           while (asking || falling.size > 0) {
-            await round.catch(() => {})
+            await round.catch((why: unknown) => said("what is held was not asked again", why))
             await Promise.allSettled([...falling])
           }
           if (store) {

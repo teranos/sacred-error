@@ -95,7 +95,8 @@ function kept(node: string, holding: Holding): Holding {
       retired = true
       if (listening) globalThis.removeEventListener?.("storage", listening)
     }
-  } catch {
+  } catch (why) {
+    console.error("sacred-error: this page keeps nothing past itself", why)
     store = undefined
   }
   return store ? { ...holding, store } : holding

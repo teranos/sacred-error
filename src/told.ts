@@ -127,7 +127,7 @@ export class Told {
   }
 
   private async takes(who: "node" | "sentry", dsn: string, envelope: string): Promise<Took> {
-    const was = await this.storage.get<Standing>(`${STANDS}${who}`).catch(() => undefined)
+    const was = await this.stood(who)
     // "sentry 2000 errors per month is exhausted until 11 jan btw"
     // 「[Opus 5.6] One that said how long it takes nothing is not asked before then.」
     if (was?.until && was.until > this.now()) return "silent"
@@ -158,6 +158,16 @@ export class Told {
       await this.stands(who, { state: "down", since, why, ...(until === undefined ? {} : { until }) })
     }
     return took
+  }
+
+  /** 「[Opus 5.6] Not read, it is said, and it is asked as if it had never been.」 */
+  private async stood(who: string): Promise<Standing | undefined> {
+    try {
+      return await this.storage.get<Standing>(`${STANDS}${who}`)
+    } catch (why) {
+      console.error(JSON.stringify({ title: `how the ${who} stands was not read`, why: String(why) }))
+      return undefined
+    }
   }
 
   /** 「[Opus 5.6] How one stands is looked at, and decides nothing but when it is asked: not kept, it is said.」 */

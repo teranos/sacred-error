@@ -43,7 +43,8 @@ type TransportOptions = Parameters<typeof Sentry.createTransport>[0] & { url: st
 export function fetched(options: TransportOptions) {
   const sends = Sentry.createTransport(options, async (request) => {
     const answered = await fetch(options.url, { method: "POST", body: request.body as BodyInit, ...(options.headers ? { headers: options.headers } : {}) })
-    await answered.text().catch(() => "")
+    // 「[Opus 5.6] Read so the connection is let go of. Whether it was taken is the status, which is known.」
+    await answered.text().catch((why: unknown) => console.error("sacred-error: an answer was not read to its end", answered.status, why))
     return {
       statusCode: answered.status,
       headers: {

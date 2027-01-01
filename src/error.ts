@@ -460,8 +460,8 @@ export function from(name: string): Origin {
     let text: string
     try {
       text = typeof answered === "string" ? answered : JSON.stringify(answered) ?? String(answered)
-    } catch {
-      text = String(answered)
+    } catch (unwritten) {
+      text = `${String(answered)} (${String(unwritten)})`
     }
     let notOne: string
     try {
@@ -502,8 +502,8 @@ export function from(name: string): Origin {
     let text: string
     try {
       text = typeof answered === "string" ? answered : JSON.stringify(answered) ?? String(answered)
-    } catch {
-      text = String(answered)
+    } catch (unwritten) {
+      text = `${String(answered)} (${String(unwritten)})`
     }
     let notOne: string
     try {
@@ -561,8 +561,8 @@ export function from(name: string): Origin {
         let text: string
         try {
           text = typeof answered === "string" ? answered : JSON.stringify(answered) ?? String(answered)
-        } catch {
-          text = String(answered)
+        } catch (unwritten) {
+          text = `${String(answered)} (${String(unwritten)})`
         }
         return make(
           {
