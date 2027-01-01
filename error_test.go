@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -236,4 +237,16 @@ func TestAMemberIsReadByItsExactName(t *testing.T) {
 			assert.Equal(t, "peer did not answer with an Error", here.Receive("peer", answered).Title())
 		})
 	}
+}
+
+// "so it could be an id we later look up in QNTX Errors and sentry."
+// 「[Opus 5.6] Two programs of one name, each at its first Error at one time.」
+func TestTwoErrorsOfOneNameHaveTwoIDs(t *testing.T) {
+	at := time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)
+	made := func(title string) string {
+		origin := From("qntx")
+		origin.now = func() time.Time { return at }
+		return origin.Make(What{Severity: Err, Context: Context{Surface: "here"}, Title: title}).ID()
+	}
+	assert.NotEqual(t, made("etcd did not answer"), made("NATS did not answer"))
 }

@@ -274,6 +274,13 @@ impl What {
     }
 }
 
+// "so it could be an id we later look up in QNTX Errors and sentry."
+/// 「[Opus 5.6] A print of what an Error says (FNV-1a, 32 bits), in its id: two programs of one name count」
+/// 「[Opus 5.6] from 1 each, and in one second made the same id for what are two Errors.」
+fn print_of(said: &[&str]) -> u32 {
+    said.iter().flat_map(|one| one.bytes().chain([0])).fold(0x811c_9dc5, |print, byte| (print ^ u32::from(byte)).wrapping_mul(0x0100_0193))
+}
+
 impl Origin {
     /// 「[Fable 5.2] Names the layer and gives its clock.」
     #[must_use]
@@ -296,11 +303,12 @@ impl Origin {
         let at = (self.clock)();
         let n = self.made.fetch_add(1, Ordering::Relaxed) + 1;
         let given = format!("{what:?}");
+        let said = print_of(&[&given, &caller]);
         let mut w = Wire {
             id: if at.is_empty() {
-                format!("{}-{n}", self.name)
+                format!("{}-{n}-{said:08x}", self.name)
             } else {
-                format!("{}-{at}-{n}", self.name)
+                format!("{}-{at}-{n}-{said:08x}", self.name)
             },
             severity: what.severity,
             context: what.context,

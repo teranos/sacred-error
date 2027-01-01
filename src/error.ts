@@ -407,6 +407,15 @@ export type Origin = {
 // 「[Fable 5.2] the Error says so at panic severity with what was given kept in its raw.」
 // 「[Fable 5.2] An answer that is not an Error is the receiving layer's own finding, with」
 // 「[Fable 5.2] the answer whole as its raw. It never makes the other layer's Error for it.」
+// "so it could be an id we later look up in QNTX Errors and sentry."
+// 「[Opus 5.6] A print of what an Error says (FNV-1a, 32 bits), in its id: two programs of one name count」
+// 「[Opus 5.6] from 1 each, and at one time made the same id for what are two Errors.」
+function printOf(said: (string | undefined)[]): string {
+  let print = 0x811c9dc5
+  for (const byte of new TextEncoder().encode(said.join("\0"))) print = Math.imul(print ^ byte, 0x01000193)
+  return (print >>> 0).toString(16).padStart(8, "0")
+}
+
 /** Names the layer. What it makes is in the shape of error.proto. */
 export function from(name: string): Origin {
   let made = 0
@@ -415,7 +424,7 @@ export function from(name: string): Origin {
     const now = new Date()
     made += 1
     const w: Wire = {
-      id: `${name}-${now.getTime()}-${made}`,
+      id: `${name}-${now.getTime()}-${made}-${printOf([what.context?.surface, what.context?.region ?? "", what.title, what.why, what.raw ?? "", what.js_stack ?? "", caller ?? ""])}`,
       severity: what.severity,
       context: { ...what.context, anchor: what.context.anchor && { ...what.context.anchor } },
       title: what.title,

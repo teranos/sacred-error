@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"runtime"
 	"sync/atomic"
 	"time"
@@ -59,6 +60,15 @@ type What struct {
 	RequiresReload bool
 }
 
+// "so it could be an id we later look up in QNTX Errors and sentry."
+// 「[Opus 5.6] printOf is a print of what an Error says (FNV-1a, 32 bits), in its id: two programs of one」
+// 「[Opus 5.6] name count from 1 each, and at one time made the same id for what are two Errors.」
+func printOf(what What, location string) uint32 {
+	print := fnv.New32a()
+	fmt.Fprintf(print, "%v\x00%s", what, location)
+	return print.Sum32()
+}
+
 // 「[Fable 5.2] Make is the Error of something that broke here. The id, the time, the」
 // 「[Fable 5.2] source and the line of code that called are this package's to say. A What」
 // 「[Fable 5.2] that leaves out its severity, where, or title is itself what broke, and the」
@@ -78,7 +88,7 @@ func (o *Origin) make(what What, location string) Error {
 		what.Context.Anchor = &at
 	}
 	w := wire{
-		ID:             fmt.Sprintf("%s-%d-%d", o.name, at.UnixMilli(), o.made.Add(1)),
+		ID:             fmt.Sprintf("%s-%d-%d-%08x", o.name, at.UnixMilli(), o.made.Add(1), printOf(what, location)),
 		Severity:       what.Severity,
 		Context:        what.Context,
 		Title:          what.Title,

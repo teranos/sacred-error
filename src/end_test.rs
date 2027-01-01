@@ -111,3 +111,13 @@ fn however_an_error_is_lost_it_reports_itself_once_and_whole() {
 fn a_result_of_it_stays_small() {
     assert!(std::mem::size_of::<Error>() <= 24, "a Result with it is copied at every `?`");
 }
+
+// "so it could be an id we later look up in QNTX Errors and sentry."
+/// 「[Opus 5.6] Two programs of one name, each at its first Error in one second.」
+#[test]
+fn two_errors_of_one_name_have_two_ids() {
+    let (one, two) = (Origin::new("laye", String::new), Origin::new("laye", String::new));
+    let made = |by: &Origin, title: &str| by.make(What::new(Severity::Error, "laye", title, ""));
+    let (etcd, nats) = (made(&one, "etcd did not answer"), made(&two, "NATS did not answer"));
+    assert_ne!(etcd.id(), nats.id());
+}

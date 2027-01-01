@@ -294,3 +294,12 @@ describe("an Error and A2A's error", () => {
     expect(made.code).toEqual({ domain: "qntx", reason: "not_allowed" })
   })
 })
+
+// "so it could be an id we later look up in QNTX Errors and sentry."
+test("two programs of one name do not make one id for two Errors", () => {
+  const made = (title: string) => from("laye").make({ severity: "error", context: { surface: "laye" }, title, why: "" }).id
+  const [one, two] = [made("etcd did not answer"), made("NATS did not answer")]
+  const print = (id: string) => id.split("-").at(-1)
+  expect(print(one)).toHaveLength(8)
+  expect(print(one)).not.toBe(print(two))
+})
