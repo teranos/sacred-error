@@ -2,7 +2,7 @@
 //! 「[Opus 5.5] client is made here, and the binary holds neither. Its log lines, metrics and traces」
 //! 「[Opus 5.5] leave on the same client.」
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// 「[Opus 5.5] What a binary measures and traces with, on the client made here.」
@@ -73,6 +73,8 @@ pub fn report(r: Reporting) -> Result<Reporter, String> {
     let node = r.node.trim();
     let sentry = r.dsn.trim();
     if node.is_empty() && sentry.is_empty() {
+        // 「[Opus 5.6] With nowhere to send them, the log is who keeps them.」
+        crate::kept_by(crate::says);
         return Ok(Reporter(None));
     }
     if !(0.0..=1.0).contains(&r.traces) {
@@ -120,16 +122,16 @@ pub fn report(r: Reporting) -> Result<Reporter, String> {
     let Some(client) = sentry::Hub::current().client() else {
         return Err("the client did not start".to_string());
     };
+    *CLIENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(client.clone());
     crate::kept_by(says_and_sends);
     Ok(Reporter(Some((client, guard))))
 }
 
 /// 「[Opus 5.5] Reports the Error a person was shown, whole.」
-/// 「[Opus 5.6] Now, and not as the last of it goes: one that left does not leave again.」
+/// 「[Opus 5.6] Now, and not as the last of it goes: one that left does not leave again. Shown before anything」
+/// 「[Opus 5.6] reports, it waits for what will.」
 pub fn shown(error: &Error) {
-    if error.end.leaves() {
-        send(error);
-    }
+    error.tell();
 }
 
 /// "why dont they all just have error routing set?"
@@ -159,8 +161,14 @@ fn send(error: &Error) {
     let whole =
         serde_json::to_value(error).unwrap_or_else(|e| serde_json::Value::String(e.to_string()));
     event.extra.insert("sacred_error".into(), whole);
-    sentry::capture_event(event);
+    // 「[Opus 5.6] An Error is let go of on any thread, and a thread's hub has the client there was as it began.」
+    let hub = sentry::Hub::new_from_top(sentry::Hub::current());
+    hub.bind_client(CLIENT.lock().unwrap_or_else(PoisonError::into_inner).clone());
+    hub.capture_event(event);
 }
+
+/// 「[Opus 5.6] The client the last `report` started.」
+static CLIENT: Mutex<Option<Arc<sentry::Client>>> = Mutex::new(None);
 
 /// 「[Opus 5.5] Reports a failure that is not yet an Error.」
 pub fn failed<E: std::error::Error + ?Sized>(what: &E) {

@@ -182,6 +182,14 @@ fn lock(shared: &Shared) -> MutexGuard<'_, State> {
     shared.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// 「[Opus 5.6] Refused: this one, and another may be taken. Silent: none is, for now.」
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Took {
+    Taken,
+    Refused,
+    Silent,
+}
+
 struct ToNode {
     shared: Shared,
     sentry: Arc<dyn Transport>,
@@ -217,16 +225,23 @@ impl ToNode {
                 .ok();
             let taken = |envelope: &Envelope| {
                 let mut whole = Vec::new();
-                envelope.to_writer(&mut whole).is_ok()
-                    && client.as_ref().is_some_and(|client| {
-                        client
-                            .post(&at)
-                            .header("Content-Type", "application/x-sentry-envelope")
-                            .header("X-Sentry-Auth", &auth)
-                            .body(whole)
-                            .send()
-                            .is_ok_and(|answer| answer.status().is_success())
-                    })
+                if envelope.to_writer(&mut whole).is_err() {
+                    return Took::Refused;
+                }
+                let Some(client) = client.as_ref() else {
+                    return Took::Silent;
+                };
+                let answered = client
+                    .post(&at)
+                    .header("Content-Type", "application/x-sentry-envelope")
+                    .header("X-Sentry-Auth", &auth)
+                    .body(whole)
+                    .send();
+                match answered.map(|answer| answer.status()) {
+                    Ok(status) if status.is_success() => Took::Taken,
+                    Ok(status) if status.is_client_error() && !matches!(status.as_u16(), 408 | 429) => Took::Refused,
+                    _ => Took::Silent,
+                }
             };
             asks(&state, &taken, to_sentry.as_ref(), holding);
             lock(&state).life = Life::Ended;
@@ -276,7 +291,7 @@ impl ToNode {
 /// 「[Opus 5.5] them, and to Sentry what has waited `hold`, or everything on a flush.」
 fn asks(
     shared: &Shared,
-    taken: &dyn Fn(&Envelope) -> bool,
+    taken: &dyn Fn(&Envelope) -> Took,
     sentry: &dyn Transport,
     holding: Holding,
 ) {
@@ -289,7 +304,9 @@ fn asks(
             // 「[Opus 5.5] What the file could not keep would end with the process: it leaves now, as without one.」
             if !state.kept() {
                 while let Some(held) = state.held.pop_front() {
-                    sentry.send_envelope(held.envelope);
+                    if !held.given {
+                        sentry.send_envelope(held.envelope);
+                    }
                 }
                 keep(&mut state);
             }
@@ -302,12 +319,12 @@ fn asks(
         // 「[Opus 5.5] Only what the node itself refused waits out the hold: one that waited behind it is asked」
         // 「[Opus 5.5] next, at once, and goes to Sentry only once the node has refused it too.」
         // 「[Opus 5.6] Sentry is given a copy. Held in a file, it goes behind the others and the node is asked again.」
-        while state
+        while let Some(over) = state
             .held
-            .front()
-            .is_some_and(|held| held.refused && !held.given && held.since.elapsed() >= holding.hold)
+            .iter()
+            .position(|held| held.refused && !held.given && held.since.elapsed() >= holding.hold)
         {
-            if let Some(mut held) = state.held.pop_front() {
+            if let Some(mut held) = state.held.remove(over) {
                 sentry.send_envelope(held.envelope.clone());
                 if state.keep_in.is_some() {
                     held.given = true;
@@ -331,40 +348,42 @@ fn asks(
             let took = taken(&envelope);
             state = lock(shared);
             state.asking = false;
-            if took {
+            if took == Took::Taken {
                 state.held.pop_front();
                 state.refused = None;
                 keep(&mut state);
             } else if holding.hold.is_zero() {
-                state.held.pop_front();
+                let given = state.held.pop_front().is_some_and(|held| held.given);
                 keep(&mut state);
-                sentry.send_envelope(envelope);
+                if !given {
+                    sentry.send_envelope(envelope);
+                }
             } else {
-                state.refused = Some(Instant::now());
                 if let Some(mut held) = state.held.pop_front() {
                     held.refused = true;
                     // 「[Opus 5.6] One the node never takes keeps none behind it from being asked.」
-                    if held.given {
+                    if held.given || took == Took::Refused {
                         state.held.push_back(held);
                     } else {
                         state.held.push_front(held);
                     }
                 }
+                // 「[Opus 5.6] It is this one the node does not take: those it was not asked of are next, at once.」
+                let others = took == Took::Refused && state.held.iter().any(|held| !held.refused);
+                state.refused = (!others).then(Instant::now);
             }
             shared.1.notify_all();
             continue;
         }
-        let wait = match (state.refused, state.held.front()) {
-            (_, None) => Duration::from_hours(1),
-            (None, Some(_)) => Duration::ZERO,
-            (Some(refused), Some(held)) => {
-                let retry = holding.retry.saturating_sub(refused.elapsed());
-                if held.refused && !held.given {
-                    retry.min(holding.hold.saturating_sub(held.since.elapsed()))
-                } else {
-                    retry
-                }
-            }
+        let wait = match state.refused {
+            _ if state.held.is_empty() => Duration::from_hours(1),
+            None => Duration::ZERO,
+            Some(refused) => state
+                .held
+                .iter()
+                .filter(|held| held.refused && !held.given)
+                .map(|held| holding.hold.saturating_sub(held.since.elapsed()))
+                .fold(holding.retry.saturating_sub(refused.elapsed()), Duration::min),
         };
         state = shared
             .1

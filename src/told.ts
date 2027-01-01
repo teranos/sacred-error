@@ -16,7 +16,7 @@ export type Storing = {
   get<T>(key: string): Promise<T | undefined>
   put<T>(key: string, value: T): Promise<void>
   delete(key: string): Promise<boolean>
-  list<T>(options: { prefix: string; limit?: number }): Promise<Map<string, T>>
+  list<T>(options: { prefix: string; limit?: number; startAfter?: string; reverse?: boolean }): Promise<Map<string, T>>
   getAlarm(): Promise<number | null>
   setAlarm(at: number): Promise<void>
 }
@@ -32,6 +32,8 @@ type Waits = { error: unknown; since: number }
 
 const WAITS = "sacred-error:waits:"
 const STANDS = "sacred-error:stands:"
+/** 「[Opus 5.6] The last one asked at the last waking, where more waited behind it.」 */
+const UP_TO = "sacred-error:up-to"
 const A_MINUTE = 60_000
 const AN_HOUR = 60 * A_MINUTE
 /** 「[Opus 5.6] The most asked at one waking. The rest are asked at the next.」 */
@@ -73,6 +75,9 @@ export class Told {
     private readonly now: () => number = Date.now,
   ) {}
 
+  /** 「[Opus 5.6] What storage did not keep and neither took: here, for as long as this is.」 */
+  private unkept: Array<{ error: SacredError; since: number }> = []
+
   /** 「[Opus 5.6] Kept, said whole in the log, and sent.」 */
   async tell(errors: SacredError[]): Promise<void> {
     for (const error of errors) {
@@ -89,17 +94,30 @@ export class Told {
       }
       const took = await this.offered(error, since, kept ? 5 * A_MINUTE : 0)
       if (took === "taken" && kept) await this.storage.delete(key)
+      if (took !== "taken" && !kept) this.unkept.push({ error, since })
     }
     await this.wakes()
   }
 
   /** 「[Opus 5.6] What still waits is offered again, oldest first, until neither answers.」 */
   async again(): Promise<void> {
-    for (const [key, { error, since }] of await this.storage.list<Waits>({ prefix: WAITS, limit: AT_ONCE })) {
-      const took = await this.offered(decode(error), since, 5 * A_MINUTE)
+    // 「[Opus 5.6] One that did not answer is not asked of the rest: each would wait for it.」
+    const silent = new Set<"node" | "sentry">()
+    for (const one of this.unkept.splice(0)) {
+      if ((await this.offered(one.error, one.since, 0, silent)) !== "taken") this.unkept.push(one)
+    }
+    // 「[Opus 5.6] Those neither will have stay, and are not asked at every waking before the ones behind them.」
+    const startAfter = await this.storage.get<string>(UP_TO)
+    const page = await this.storage.list<Waits>({ prefix: WAITS, limit: AT_ONCE, ...(startAfter ? { startAfter } : {}) })
+    let upTo: string | undefined
+    for (const [key, { error, since }] of page) {
+      const took = await this.offered(decode(error), since, 5 * A_MINUTE, silent)
       if (took === "silent") break
       if (took === "taken") await this.storage.delete(key)
+      upTo = key
     }
+    if (page.size === AT_ONCE && upTo) await this.storage.put(UP_TO, upTo)
+    else if (startAfter && page.size < AT_ONCE) await this.storage.delete(UP_TO)
     await this.wakes()
   }
 
@@ -107,8 +125,8 @@ export class Told {
   async standing(): Promise<{ waits: number; oldest: string | null; node: Standing | null; sentry: Standing | null }> {
     const waits = [...(await this.storage.list<Waits>({ prefix: WAITS })).values()]
     return {
-      waits: waits.length,
-      oldest: (waits[0]?.error as { id?: string } | undefined)?.id ?? null,
+      waits: waits.length + this.unkept.length,
+      oldest: (waits[0]?.error as { id?: string } | undefined)?.id ?? this.unkept[0]?.error.id ?? null,
       node: (await this.storage.get<Standing>(`${STANDS}node`)) ?? null,
       sentry: (await this.storage.get<Standing>(`${STANDS}sentry`)) ?? null,
     }
@@ -116,14 +134,21 @@ export class Told {
 
   // "And a lot, if not most of it is operational noise or bad handling of a node that is expected to go down frequently"
   /** 「[Opus 5.6] Sentry is offered one only once the node has not taken it for hold ms: a restart is waited out.」 */
-  private async offered(error: SacredError, since: number, hold: number): Promise<Took> {
+  private async offered(error: SacredError, since: number, hold: number, silent = new Set<"node" | "sentry">()): Promise<Took> {
     const envelope = await enveloped(error, this.goes.environment, since)
     const { node, dsn } = this.goes
-    const atNode = node?.trim() ? await this.takes("node", node.trim(), envelope) : null
+    const asked = async (who: "node" | "sentry", dsn: string): Promise<Took> => {
+      if (silent.has(who)) return "silent"
+      const took = await this.takes(who, dsn, envelope)
+      if (took === "silent") silent.add(who)
+      return took
+    }
+    const atNode = node?.trim() ? await asked("node", node.trim()) : null
     if (atNode === "taken" || !dsn?.trim()) return atNode ?? "silent"
     if (atNode && this.now() - since < hold) return atNode
-    const atSentry = await this.takes("sentry", dsn.trim(), envelope)
-    return atSentry === "taken" ? "taken" : (atNode ?? atSentry)
+    const atSentry = await asked("sentry", dsn.trim())
+    // 「[Opus 5.6] Refused by either, it is this one: the next may be taken.」
+    return atSentry === "taken" ? "taken" : atNode === "refused" ? "refused" : atSentry
   }
 
   private async takes(who: "node" | "sentry", dsn: string, envelope: string): Promise<Took> {
@@ -141,7 +166,8 @@ export class Told {
         headers: { "Content-Type": "application/x-sentry-envelope" },
         signal: AbortSignal.timeout(ANSWERS_WITHIN),
       })
-      const said = await answered.text()
+      // 「[Opus 5.6] Whether it was taken is the status: what is said beside it may not arrive.」
+      const said = await answered.text().catch((unread: unknown) => `(what it said was not read: ${unread})`)
       if (answered.ok) {
         if (was?.state !== "up") await this.stands(who, { state: "up", since: this.now() })
         return "taken"
@@ -185,9 +211,10 @@ export class Told {
    * 「[Opus 5.6] takes, then each hour. With none waiting nothing wakes.」
    */
   private async wakes(): Promise<void> {
-    const [oldest] = (await this.storage.list<Waits>({ prefix: WAITS, limit: 1 })).values()
-    if (!oldest) return
-    const at = this.now() + (this.now() - oldest.since < 6 * A_MINUTE ? A_MINUTE : AN_HOUR)
+    const [latest] = (await this.storage.list<Waits>({ prefix: WAITS, limit: 1, reverse: true })).values()
+    if (!latest) return
+    const more = (await this.storage.get(UP_TO)) !== undefined
+    const at = this.now() + (more || this.now() - latest.since < 6 * A_MINUTE ? A_MINUTE : AN_HOUR)
     const asked = await this.storage.getAlarm()
     if (asked === null || asked > at) await this.storage.setAlarm(at)
   }

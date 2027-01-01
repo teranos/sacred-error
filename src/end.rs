@@ -57,6 +57,9 @@ struct Kept {
     waits: Vec<Error>,
 }
 
+/// 「[Opus 5.6] How many are held for a keeper where each is in the log already.」
+const WAIT: usize = 1024;
+
 static KEPT: Mutex<Kept> = Mutex::new(Kept {
     by: None,
     waits: Vec::new(),
@@ -107,7 +110,10 @@ pub(crate) fn let_go(error: &Error) {
         // 「[Opus 5.6] Said where a process without a keeper is read, and held for the one named later.」
         #[cfg(not(target_arch = "wasm32"))]
         says(error);
-        kept.waits.push(error.clone());
+        // 「[Opus 5.6] Past WAIT the log alone has it: a program that names no keeper does not grow for it.」
+        if cfg!(target_arch = "wasm32") || kept.waits.len() < WAIT {
+            kept.waits.push(error.clone());
+        }
         return;
     };
     // 「[Opus 5.6] Not under the lock: what keeps an Error may let go of one itself.」
@@ -120,5 +126,9 @@ pub(crate) fn let_go(error: &Error) {
 pub fn says(error: &Error) {
     let whole = serde_json::to_string(error)
         .unwrap_or_else(|why| format!("{error:?} (it did not write as JSON: {why})"));
-    eprintln!("{whole}");
+    // 「[Opus 5.6] eprintln! panics where stderr is gone, and this is said as an Error is let go of.」
+    let mut stderr = std::io::stderr().lock();
+    if std::io::Write::write_all(&mut stderr, format!("{whole}\n").as_bytes()).is_err() {
+        // 「[Opus 5.6] There is no log to say it in. Whoever keeps Errors has it still.」
+    }
 }

@@ -637,3 +637,71 @@ fn a_node_with_no_sentry_beside_it_is_asked_until_it_takes_it() {
         "{sent:?}"
     );
 }
+
+/// 「[Opus 5.6] A node alone, which takes all but one: that one is in the way of none.」
+#[test]
+fn one_the_node_will_not_have_keeps_no_other_waiting() {
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (node, took) = a_node_answering(move || {
+        if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            400
+        } else {
+            200
+        }
+    });
+    let _open = report(Reporting {
+        node,
+        holding: Some(Holding {
+            retry: Duration::from_secs(60),
+            hold: Duration::from_secs(60),
+        }),
+        ..Reporting::default()
+    })
+    .expect("it starts");
+    for title in ["it does not read", "the room was not read"] {
+        HERE.make(What::new(Severity::Error, "rooms", title, ""))
+            .tell();
+    }
+    let until = Instant::now() + Duration::from_secs(10);
+    while took.lock().expect("kept").len() < 2 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let sent = took.lock().expect("kept").clone();
+    assert!(sent.len() >= 2 && sent[1].contains("the room was not read"), "{sent:?}");
+}
+
+/// 「[Opus 5.6] A thread there was before anything reported, and one that lets go of an Error on it after.」
+#[test]
+fn an_error_leaves_from_a_thread_older_than_the_client() {
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (starts, started) = std::sync::mpsc::channel::<()>();
+    let (hub_made, made) = std::sync::mpsc::channel::<()>();
+    let thread = std::thread::spawn(move || {
+        drop(sentry::Hub::current());
+        hub_made.send(()).expect("heard");
+        started.recv().expect("started");
+        drop(HERE.make(What::new(
+            Severity::Error,
+            "rooms",
+            "let go of on an old thread",
+            "",
+        )));
+    });
+    made.recv().expect("the hub was made");
+    let held = Arc::new(Held::default());
+    let _open = report(Reporting {
+        dsn: ["https://key", "sentry.invalid/1"].join("\u{40}"),
+        transport: Some(Arc::new(held.clone())),
+        ..Reporting::default()
+    })
+    .expect("it starts");
+    starts.send(()).expect("heard");
+    thread.join().expect("it ended");
+    let sent = held.0.lock().expect("held").join("\n");
+    assert!(sent.contains("let go of on an old thread"), "{sent}");
+}
