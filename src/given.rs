@@ -9,6 +9,7 @@ use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
+use crate::end::End;
 use crate::{Anchor, Code, Context, Error, Severity, Wire};
 
 /// 「[Opus 5.5] One thing said, by whom, and from which line of code. Empty is not said.」
@@ -62,7 +63,7 @@ impl<'de> Deserialize<'de> for Error {
         let w: Wire = serde_json::from_value(Value::Object(members)).map_err(de::Error::custom)?;
         match w.unmade() {
             Some(why) => Err(de::Error::custom(why)),
-            None => Ok(Self { w, given: None }),
+            None => Ok(Self { w: Box::new(w), given: None, end: End::new() }),
         }
     }
 }
@@ -137,8 +138,7 @@ impl Error {
 
     /// 「[Opus 5.5] The Error in the shape of error.proto, and itself when it is in it. What」
     /// 「[Opus 5.5] the shape has no field for stands in before.」
-    #[must_use]
-    pub fn defined(self) -> Self {
+    pub fn defined(mut self) -> Self {
         if self.given.is_some() {
             return self;
         }
@@ -179,7 +179,18 @@ impl Error {
         if let Some(at) = self.w.context.anchor.filter(finite) {
             said.insert("anchor".into(), serde_json::json!({ "x": at.x, "y": at.y }));
         }
-        Error::of(said).unwrap_or(self)
+        // 「[Opus 5.6] The same Error in another shape: it ends once, as the one it was.」
+        match Error::of(said) {
+            Ok(mut same) => {
+                std::mem::swap(&mut same.end, &mut self.end);
+                self.end.leaves();
+                same
+            }
+            Err(why) => {
+                self.w.trace.push(format!("it was not put in the shape of error.proto: {why}"));
+                self
+            }
+        }
     }
 
     pub(crate) fn hopped(mut self, caller: &Location<'_>, hop: String) -> Self {
@@ -251,7 +262,11 @@ impl Error {
         };
         match w.unmade() {
             Some(why) => Err(why.into()),
-            None => Ok(Self { w, given: Some(Box::new(Given { members, chain, before, passed })) }),
+            None => Ok(Self {
+                w: Box::new(w),
+                given: Some(Box::new(Given { members, chain, before, passed })),
+                end: End::new(),
+            }),
         }
     }
 }

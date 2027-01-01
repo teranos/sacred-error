@@ -31,6 +31,16 @@ report-app = ["report", "sentry/debug-images", "sentry/release-health"]
 # 「[Opus 5.5] A binary whose log is tracing's.」
 report-tracing = ["report", "sentry/tracing"]
 
+# 「[Opus 5.6] A process of its own: who keeps what is let go of is the whole process's.」
+[[test]]
+name = "an_error_cannot_be_dropped"
+path = "src/end_test.rs"
+
+[[test]]
+name = "report"
+path = "src/report_test.rs"
+required-features = ["report"]
+
 [lints.rust]
 unsafe_code = "deny"
 
