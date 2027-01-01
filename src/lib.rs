@@ -15,6 +15,11 @@ mod node;
 #[cfg(feature = "report")]
 pub mod report;
 
+mod end;
+pub use end::{kept_by, Keeper};
+#[cfg(not(target_arch = "wasm32"))]
+pub use end::says;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -23,12 +28,39 @@ use serde::{Deserialize, Serialize};
 /// 「[Fable 5.2] identity, `context` where it happened, `title` what did not happen,」
 /// 「[Fable 5.2] `why` what was said of it, `trace` what led up to it and then each hop」
 /// 「[Fable 5.2] it passed through, `raw` the payload that failed, whole.」
-#[derive(Clone, Debug, PartialEq)]
+///
+/// 「[Opus 5.6] The last of it to go reports it (`end.rs`), so it is not lost where it is let go of.」
+#[must_use = "an Error is answered with, passed on or shown"]
+#[derive(Clone, Debug)]
 pub struct Error {
-    w: Wire,
+    w: Box<Wire>,
     /// 「[Opus 5.5] Of an Error that arrived in the shape of error.proto; `w` is how it reads.」
     given: Option<Box<given::Given>>,
+    end: end::End,
 }
+
+/// 「[Opus 5.6] Two are the same by what they say, not by which copy is held.」
+impl PartialEq for Error {
+    fn eq(&self, other: &Self) -> bool {
+        self.w == other.w && self.given == other.given
+    }
+}
+
+impl Drop for Error {
+    fn drop(&mut self) {
+        if self.end.lost() {
+            end::let_go(self);
+        }
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {} ({})", self.w.title, self.w.why, self.w.id)
+    }
+}
+
+impl std::error::Error for Error {}
 
 mod given;
 pub use given::Link;
@@ -156,7 +188,6 @@ impl Error {
     // 「[Opus 5.5] A hop never makes a new Error out of one it received: it passes the same」
     // 「[Opus 5.5] Error on and adds one line to its trace, saying only what that hop did.」
     /// 「[Opus 5.5] The error as it came, with `hop` added to its trace. Nothing else changes.」
-    #[must_use]
     #[track_caller]
     pub fn pass(mut self, hop: impl Into<String>) -> Self {
         if self.given.is_some() {
@@ -168,7 +199,6 @@ impl Error {
 
     /// 「[Fable 5.2] The error as it came, placed at the cursor, when it carries no」
     /// 「[Fable 5.2] cursor yet: what only the surface that took the click knows.」
-    #[must_use]
     pub fn anchored(mut self, at: Anchor) -> Self {
         if self.w.context.anchor.is_none() {
             self.w.context.anchor = Some(at);
@@ -244,6 +274,13 @@ impl What {
     }
 }
 
+// "so it could be an id we later look up in QNTX Errors and sentry."
+/// 「[Opus 5.6] A print of what an Error says (FNV-1a, 32 bits), in its id: two programs of one name count」
+/// 「[Opus 5.6] from 1 each, and in one second made the same id for what are two Errors.」
+fn print_of(said: &[&str]) -> u32 {
+    said.iter().flat_map(|one| one.bytes().chain([0])).fold(0x811c_9dc5, |print, byte| (print ^ u32::from(byte)).wrapping_mul(0x0100_0193))
+}
+
 impl Origin {
     /// 「[Fable 5.2] Names the layer and gives its clock.」
     #[must_use]
@@ -266,11 +303,12 @@ impl Origin {
         let at = (self.clock)();
         let n = self.made.fetch_add(1, Ordering::Relaxed) + 1;
         let given = format!("{what:?}");
+        let said = print_of(&[&given, &caller]);
         let mut w = Wire {
             id: if at.is_empty() {
-                format!("{}-{n}", self.name)
+                format!("{}-{n}-{said:08x}", self.name)
             } else {
-                format!("{}-{at}-{n}", self.name)
+                format!("{}-{at}-{n}-{said:08x}", self.name)
             },
             severity: what.severity,
             context: what.context,
@@ -298,7 +336,12 @@ impl Origin {
             }
         }
         // 「[Opus 5.5] What it makes is in the shape of error.proto.」
-        Error { w, given: None }.defined()
+        Error {
+            w: Box::new(w),
+            given: None,
+            end: end::End::new(),
+        }
+        .defined()
     }
 
     /// 「[Fable 5.2] What the layer this one asked answered with, when it failed. The」

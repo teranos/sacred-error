@@ -32,6 +32,8 @@ type Record_ = { node: string; at: number; held: Stored[] }
 
 const PREFIX = "sacred-error:held:"
 
+const said = (what: string, why: unknown) => console.error(`sacred-error: ${what}`, why)
+
 /**
  * 「[Opus 5.5] An envelope that is plain JSON is kept; one with bytes in it, an attachment, or one JSON cannot」
  * 「[Opus 5.5] write, is held only in the page.」
@@ -43,7 +45,8 @@ function plain(envelope: unknown): boolean {
       if (value instanceof Uint8Array || value instanceof ArrayBuffer) bytes = true
       return value
     })
-  } catch {
+  } catch (why) {
+    said("an Error JSON cannot write is held in this page alone", why)
     return false
   }
   return !bytes
@@ -88,7 +91,8 @@ export function keptIn(
       if (said === null) return "absent"
       const record: unknown = JSON.parse(said)
       return aRecord(record) ? record : "unread"
-    } catch {
+    } catch (why) {
+      said(`${key} was not read`, why)
       return "unread"
     }
   }
@@ -107,7 +111,8 @@ export function keptIn(
           const key = storage.key(i)
           if (key?.startsWith(PREFIX) && key !== mine) keys.push(key)
         }
-      } catch {
+      } catch (why) {
+        said("what earlier pages held was not read", why)
         return { held: [] }
       }
       let next: number | undefined
@@ -120,7 +125,8 @@ export function keptIn(
         }
         try {
           storage.removeItem(key)
-        } catch {
+        } catch (why) {
+          said(`${key} was not taken over`, why)
           continue
         }
         taken.push(...record.held)
@@ -138,7 +144,8 @@ export function keptIn(
         if (keeping.length === 0) storage.removeItem(mine)
         else storage.setItem(mine, JSON.stringify({ node, at: now(), held: keeping } satisfies Record_))
         written = new Set(keeping)
-      } catch {
+      } catch (why) {
+        said("what is held was not kept past this page", why)
         // 「[Opus 5.5] Storage that is full or refused: nothing of own is kept, and the page says so.」
         return { own, unkept: own }
       }
