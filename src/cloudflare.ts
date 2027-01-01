@@ -5,6 +5,8 @@ import * as Sentry from "@sentry/cloudflare"
 import type { SacredError, Severity } from "./error"
 import { nodeFirst } from "./node"
 
+export { Told, type Goes, type Standing, type Storing } from "./told"
+
 /** 「[Opus 5.5] How a Worker reports, read from what it is bound to.」 */
 export type Reporting<Env> = (env: Env) => {
   /**

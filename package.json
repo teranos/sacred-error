@@ -19,6 +19,7 @@
     "src/report.ts",
     "src/node.ts",
     "src/kept.ts",
+    "src/told.ts",
     "src/cloudflare.ts",
     "src/colours.ts",
     "src/colours.css"
