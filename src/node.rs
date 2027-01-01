@@ -17,7 +17,7 @@ use sentry::{Envelope, Transport, TransportFactory, TransportOptions};
 use crate::report::Holding;
 
 /// 「[Opus 5.5] How many envelopes may be held for the node. Past it, Sentry is next.」
-const WAITING: usize = 64;
+const WAITING: usize = 1024;
 
 /// 「[Opus 5.5] How long one hand-over waits for the node to answer.」
 const WAITED: Duration = Duration::from_secs(5);
@@ -46,6 +46,9 @@ struct Held {
     envelope: Envelope,
     /// 「[Opus 5.5] The node itself refused this one: only such a one goes to Sentry by its age.」
     refused: bool,
+    /// "sentry 2000 errors per month is exhausted until 11 jan btw"
+    /// 「[Opus 5.6] Sentry was given it, and does not say whether it kept it: it stays held until the node has it.」
+    given: bool,
     since: Instant,
     /// 「[Opus 5.5] since, as a time a later process can read.」
     at: SystemTime,
@@ -53,7 +56,10 @@ struct Held {
 
 // "sacred-error should be the main owner of what we see as an error, the way an end user would experience it."
 // 「[Opus 5.5] What is held, kept in a file: for each, a line of when it happened in ms since the epoch and」
-// 「[Opus 5.5] the envelope's length, then the envelope as it is sent.」
+// 「[Opus 5.5] the envelope's length, then the envelope as it is sent. 「[Opus 5.6] And, after its length, that」
+// 「[Opus 5.6] Sentry was given it: a later process asks the node alone.」
+const GIVEN: &str = " given";
+
 fn keep(state: &mut State) {
     let Some(file) = &state.keep_in else {
         return;
@@ -80,7 +86,7 @@ fn written(file: &PathBuf, held: &VecDeque<Held>) -> bool {
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        kept.extend_from_slice(format!("{ms} {}\n", whole.len()).as_bytes());
+        kept.extend_from_slice(format!("{ms} {}{}\n", whole.len(), if held.given { GIVEN } else { "" }).as_bytes());
         kept.extend_from_slice(&whole);
     }
     if let Some(dir) = file.parent() {
@@ -114,6 +120,7 @@ fn kept(file: &PathBuf) -> VecDeque<Held> {
         ) else {
             break;
         };
+        let given = parts.next() == Some(GIVEN.trim());
         let Some(whole) = rest.get(end + 1..end + 1 + length) else {
             break;
         };
@@ -127,6 +134,7 @@ fn kept(file: &PathBuf) -> VecDeque<Held> {
         held.push_back(Held {
             envelope,
             refused: false,
+            given,
             since,
             at,
         });
@@ -293,13 +301,18 @@ fn asks(
         }
         // 「[Opus 5.5] Only what the node itself refused waits out the hold: one that waited behind it is asked」
         // 「[Opus 5.5] next, at once, and goes to Sentry only once the node has refused it too.」
+        // 「[Opus 5.6] Sentry is given a copy. Held in a file, it goes behind the others and the node is asked again.」
         while state
             .held
             .front()
-            .is_some_and(|held| held.refused && held.since.elapsed() >= holding.hold)
+            .is_some_and(|held| held.refused && !held.given && held.since.elapsed() >= holding.hold)
         {
-            if let Some(held) = state.held.pop_front() {
-                sentry.send_envelope(held.envelope);
+            if let Some(mut held) = state.held.pop_front() {
+                sentry.send_envelope(held.envelope.clone());
+                if state.keep_in.is_some() {
+                    held.given = true;
+                    state.held.push_back(held);
+                }
             }
             state.refused = None;
             keep(&mut state);
@@ -328,8 +341,14 @@ fn asks(
                 sentry.send_envelope(envelope);
             } else {
                 state.refused = Some(Instant::now());
-                if let Some(held) = state.held.front_mut() {
+                if let Some(mut held) = state.held.pop_front() {
                     held.refused = true;
+                    // 「[Opus 5.6] One the node never takes keeps none behind it from being asked.」
+                    if held.given {
+                        state.held.push_back(held);
+                    } else {
+                        state.held.push_front(held);
+                    }
                 }
             }
             shared.1.notify_all();
@@ -340,7 +359,7 @@ fn asks(
             (None, Some(_)) => Duration::ZERO,
             (Some(refused), Some(held)) => {
                 let retry = holding.retry.saturating_sub(refused.elapsed());
-                if held.refused {
+                if held.refused && !held.given {
                     retry.min(holding.hold.saturating_sub(held.since.elapsed()))
                 } else {
                     retry
@@ -370,6 +389,7 @@ impl Transport for ToNode {
         state.held.push_back(Held {
             envelope,
             refused: false,
+            given: false,
             since: Instant::now(),
             at: SystemTime::now(),
         });

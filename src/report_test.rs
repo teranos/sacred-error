@@ -541,6 +541,13 @@ fn a_later_process_and_a_node_still_gone_send_sentry_it_once_at_the_hold_from_wh
     );
     let (_, later) = a_process(503, holding, &file, false, Duration::from_millis(800));
     assert_eq!(early + later, 1, "Sentry got it other than once");
+    // "sentry 2000 errors per month is exhausted until 11 jan btw"
+    // 「[Opus 5.6] Sentry does not say whether it kept it. It is the node's until the node has it.」
+    let (_, again) = a_process(503, holding, &file, false, Duration::from_millis(300));
+    assert_eq!(again, 0, "Sentry got it twice");
+    assert!(file.exists(), "nobody is known to have it, and it was let go of");
+    let (at_node, at_sentry) = a_process(200, holding, &file, false, Duration::from_millis(300));
+    assert_eq!((at_node, at_sentry), (1, 0), "the node came back, and did not get it");
     assert!(!file.exists());
 }
 
