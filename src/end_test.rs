@@ -69,6 +69,14 @@ fn however_an_error_is_lost_it_reports_itself_once_and_whole() {
     drop(other);
     assert_eq!(kept("copied"), [0]);
 
+    // 「[Opus 5.6] Told while it is held, and not again as it is let go of.」
+    let held = broke("told");
+    held.tell();
+    assert_eq!(kept("told"), [0]);
+    held.clone().tell();
+    drop(held);
+    assert_eq!(kept("told"), [0]);
+
     // 「[Opus 5.6] Copies let go of at once, on two threads, are not each taken for the other's to report.」
     for n in 0..500 {
         let title = format!("raced {n}");

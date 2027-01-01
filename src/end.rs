@@ -75,6 +75,17 @@ pub fn kept_by(keeper: Keeper) {
     }
 }
 
+impl Error {
+    /// "connectivity is state btw."
+    /// 「[Opus 5.6] Reported now, while it is still held: what is down stays down, and says so at once.」
+    /// 「[Opus 5.6] As any Error it leaves once, however many copies are held or told.」
+    pub fn tell(&self) {
+        if self.end.leaves() {
+            let_go(self);
+        }
+    }
+}
+
 pub(crate) fn let_go(error: &Error) {
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(keeper) = kept.by else {
