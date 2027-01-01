@@ -144,8 +144,12 @@ test("what neither storage, the node nor Sentry has is held, and leaves when one
   node = sentry = () => new Response("starting", { status: 503 })
   const error = broke()
   const told = new Told(storage, GOES, now)
+  const logged: string[] = []
+  console.error = (line: string) => void logged.push(line)
   await told.tell([error])
   expect(await told.standing()).toMatchObject({ waits: 1, oldest: error.id })
+  expect(await storage.getAlarm()).toBe(time + MINUTE)
+  expect(logged.some((line) => line.includes(error.id) && line.includes("neither storage"))).toBe(true)
   node = () => new Response("")
   await told.again()
   expect((await told.standing()).waits).toBe(0)

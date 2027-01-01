@@ -94,7 +94,11 @@ export class Told {
       }
       const took = await this.offered(error, since, kept ? 5 * A_MINUTE : 0)
       if (took === "taken" && kept) await this.storage.delete(key)
-      if (took !== "taken" && !kept) this.unkept.push({ error, since })
+      if (took !== "taken" && !kept) {
+        // 「[Opus 5.6] Nothing past this process has it: the log does, whole.」
+        console.error(JSON.stringify({ title: "neither storage, the node nor Sentry took this Error", error }))
+        this.unkept.push({ error, since })
+      }
     }
     await this.wakes()
   }
@@ -212,9 +216,10 @@ export class Told {
    */
   private async wakes(): Promise<void> {
     const [latest] = (await this.storage.list<Waits>({ prefix: WAITS, limit: 1, reverse: true })).values()
-    if (!latest) return
+    const since = Math.max(latest?.since ?? 0, this.unkept.at(-1)?.since ?? 0)
+    if (since === 0) return
     const more = (await this.storage.get(UP_TO)) !== undefined
-    const at = this.now() + (more || this.now() - latest.since < 6 * A_MINUTE ? A_MINUTE : AN_HOUR)
+    const at = this.now() + (more || this.now() - since < 6 * A_MINUTE ? A_MINUTE : AN_HOUR)
     const asked = await this.storage.getAlarm()
     if (asked === null || asked > at) await this.storage.setAlarm(at)
   }
