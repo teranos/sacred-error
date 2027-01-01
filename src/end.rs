@@ -84,6 +84,16 @@ impl Error {
             let_go(self);
         }
     }
+
+    /// 「[Opus 5.6] It is what was told as `told`, once more: what is asked again while it stays refused is one」
+    /// 「[Opus 5.6] Error, and not one for each time it was asked. Where none was told, this one is.」
+    pub fn repeats(self, told: &str) {
+        if told.is_empty() || told == self.id() {
+            self.tell();
+        } else {
+            self.end.leaves();
+        }
+    }
 }
 
 pub(crate) fn let_go(error: &Error) {

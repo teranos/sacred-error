@@ -77,6 +77,14 @@ fn however_an_error_is_lost_it_reports_itself_once_and_whole() {
     drop(held);
     assert_eq!(kept("told"), [0]);
 
+    // 「[Opus 5.6] Refused again for what was told already, it is not told again. With nothing told, it is.」
+    let first = broke("lasts");
+    first.tell();
+    broke("lasts").repeats(first.id());
+    assert_eq!(kept("lasts"), [0]);
+    broke("lasts").repeats("");
+    assert_eq!(kept("lasts"), [0, 0]);
+
     // 「[Opus 5.6] Copies let go of at once, on two threads, are not each taken for the other's to report.」
     for n in 0..500 {
         let title = format!("raced {n}");
