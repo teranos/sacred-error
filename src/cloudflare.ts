@@ -34,6 +34,13 @@ export const NOTHING_OF_A_PERSON = {
   stackFrameVariables: false,
 } satisfies Sentry.CloudflareOptions["dataCollection"]
 
+// "Kinda dumb right?"
+/**
+ * 「[Opus 5.6] The spans @sentry/cloudflare makes of each call to a Durable Object's storage: not sent. Each says」
+ * 「[Opus 5.6] only which method was called, by no key, and 0 ms: 985,549 of laye's in 30 days, 0 ms in all.」
+ */
+export const STORAGE_SPANS = { attributes: { "sentry.origin": "auto.db.cloudflare.durable_object" } }
+
 type TransportOptions = Parameters<typeof Sentry.createTransport>[0] & { url: string; headers?: Record<string, string> }
 
 /**
@@ -85,6 +92,7 @@ export function options<Env>(reporting: Reporting<Env>) {
       dsn,
       environment: r.environment,
       tracesSampleRate: r.traces,
+      ignoreSpans: [STORAGE_SPANS],
       // 「[Opus 5.5] The SDK sends logs unless each is dropped, and collects what a person sent unless told not to.」
       ...(r.logs ? {} : { beforeSendLog: () => null }),
       dataCollection: NOTHING_OF_A_PERSON,
