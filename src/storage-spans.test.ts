@@ -4,7 +4,7 @@ import { durableObject } from "./cloudflare"
 
 // "Kinda dumb right?"
 // 「[Opus 5.6] What a Durable Object sends, asked of the SDK itself: only fetch is taken over.」
-test("a Durable Object's calls to its storage are not sent as spans; its request and what else is under it are", async () => {
+test("a Durable Object's calls to its storage are not sent as spans; its request, its SQL and what else is under it are", async () => {
   const sent: { name: string; attributes: Record<string, { value: unknown } | undefined> }[] = []
   const asked: string[] = []
   const waiting: Promise<unknown>[] = []
@@ -13,6 +13,7 @@ test("a Durable Object's calls to its storage are not sent as spans; its request
     put: async (key: string) => void asked.push(`put ${key}`),
     list: async () => (asked.push("list"), new Map()),
     getAlarm: async () => (asked.push("getAlarm"), null),
+    sql: { databaseSize: 0, exec: (query: string) => (asked.push(query), { toArray: () => [] }) },
   }
   class Held {
     constructor(private ctx: { storage: typeof storage }) {}
@@ -22,6 +23,7 @@ test("a Durable Object's calls to its storage are not sent as spans; its request
       await storage.put("a")
       await storage.list()
       await storage.getAlarm()
+      storage.sql.exec("SELECT 1")
       await startSpan({ name: "under it" }, async () => storage.get("b"))
       return new Response(kept)
     }
@@ -44,7 +46,10 @@ test("a Durable Object's calls to its storage are not sent as spans; its request
   } finally {
     globalThis.fetch = fetching
   }
-  expect(asked).toEqual(["get a", "put a", "list", "getAlarm", "get b"])
-  expect(sent.map((span) => span.attributes["sentry.op"]?.value)).not.toContain("db")
-  expect(sent.map((span) => span.name).sort()).toEqual(["GET", "under it"])
+  expect(asked).toEqual(["get a", "put a", "list", "getAlarm", "SELECT 1", "get b"])
+  const origins = sent.map((span) => span.attributes["sentry.origin"]?.value)
+  expect(origins).not.toContain("auto.db.cloudflare.durable_object")
+  // 「[Opus 5.6] What is asked of its SQL is sent: that span says what was asked.」
+  expect(origins).toContain("auto.db.cloudflare.durable_object_sql")
+  expect(sent).toHaveLength(3)
 })

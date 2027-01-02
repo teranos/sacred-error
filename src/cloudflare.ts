@@ -38,8 +38,9 @@ export const NOTHING_OF_A_PERSON = {
 /**
  * 「[Opus 5.6] The spans @sentry/cloudflare makes of each call to a Durable Object's storage: not sent. Each says」
  * 「[Opus 5.6] only which method was called, by no key, and 0 ms: 985,549 of laye's in 30 days, 0 ms in all.」
+ * 「[Opus 5.6] The whole origin: a text would match in part, and take the spans of its SQL, which say what was asked.」
  */
-export const STORAGE_SPANS = { attributes: { "sentry.origin": "auto.db.cloudflare.durable_object" } }
+export const STORAGE_SPANS = { attributes: { "sentry.origin": /^auto\.db\.cloudflare\.durable_object$/ } }
 
 type TransportOptions = Parameters<typeof Sentry.createTransport>[0] & { url: string; headers?: Record<string, string> }
 
